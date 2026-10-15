@@ -1,0 +1,151 @@
+.TH ACTIVEDNS 1 2026-10-15 "activedns" "User Commands"
+.SH NAME
+activedns \- query the ActiveDNS passive DNS database
+.SH SYNOPSIS
+.B activedns query
+.RI [ options ]
+.I query
+.br
+.B activedns combined
+.B \-domain
+.I domain
+.RB [ \-ip
+.IR network ]
+.RB [ \-asn
+.IR number ]
+.RI [ options ]
+.br
+.B activedns version
+.br
+.B activedns help
+.SH DESCRIPTION
+.B activedns
+searches the passive DNS database at
+.UR https://activedns.net
+.UE
+for the names that have been seen resolving to an address, and the
+addresses a name has resolved to.
+.PP
+It works without an account, with a public token built into the program
+whose limits on networks, pages and request rate are shared by everyone
+using it. Set
+.B ACTIVEDNS_TOKEN
+to use a token of your own.
+.SH COMMANDS
+.TP
+.BI query " query"
+Search by one of:
+a domain
+.RI ( example.com ),
+a wildcard
+.RI ( *.example.com ),
+an address
+.RI ( 192.0.2.1 ),
+a network
+.RI ( 192.0.2.0/24 )
+or an AS number
+.RI ( AS64496 ).
+AS-number searches and wide networks need a token of your own.
+.TP
+.B combined
+Search by a domain together with a network
+.RB ( \-ip )
+or an AS number
+.RB ( \-asn ),
+for example the names under a domain that are hosted in one network.
+Needs a token of your own.
+.TP
+.B version
+Print the version of the program and of the activedns-go library.
+.TP
+.B help
+Print a summary of the commands.
+.SH OPTIONS
+These options apply to
+.B query
+and
+.BR combined .
+.TP
+.BI \-limit " n"
+Stop after
+.I n
+records (default 100).
+Further pages are fetched as needed; 0 means no limit, up to what the token
+may page to.
+.TP
+.BI \-format " fields"
+Comma-separated fields to print, separated by
+.BR \-sep :
+.BR domain ,
+.BR ip ,
+.B as
+and
+.B time
+(the latest observation, RFC 3339 in UTC).
+The default is
+.BR domain,ip,as,time .
+An unknown AS number is printed as
+.BR \- ,
+so every line has the same number of fields.
+.TP
+.BI \-sep " separator"
+The separator between fields (default a single space).
+.TP
+.B \-json
+Print each record as a JSON object, one per line, with all its fields.
+Cannot be combined with
+.B \-format
+or
+.BR \-sep .
+.SH ENVIRONMENT
+.TP
+.B ACTIVEDNS_TOKEN
+An API token of your own, used instead of the public token.
+.SH EXIT STATUS
+.TP
+.B 0
+Success.
+.TP
+.B 1
+The search failed, for example a network error, a rate limit or a query the
+token may not make.
+.TP
+.B 2
+The command line is wrong.
+.SH EXAMPLES
+Addresses of a name:
+.PP
+.RS
+.EX
+activedns query example.com
+.EE
+.RE
+.PP
+Up to 500 names under a domain, one per line:
+.PP
+.RS
+.EX
+activedns query \-limit 500 \-format domain \(aq*.example.com\(aq
+.EE
+.RE
+.PP
+Names and addresses in a network, as CSV:
+.PP
+.RS
+.EX
+activedns query \-format domain,ip \-sep , 192.0.2.0/24
+.EE
+.RE
+.PP
+Full records as JSON:
+.PP
+.RS
+.EX
+activedns query \-json example.com
+.EE
+.RE
+.SH SEE ALSO
+.UR https://activedns.net
+.UE ,
+.UR https://github.com/activedns/activedns-cli
+.UE

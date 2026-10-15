@@ -1,0 +1,9 @@
+# The installed program runs and parses its command line.
+Test-Command: activedns version && activedns help && activedns query -h
+Depends: @
+Restrictions: superficial, allow-stderr
+
+# The installed program queries the live API with its public token.
+Test-Command: activedns query -limit 1 example.com | grep -q '^example\.com '
+Depends: @
+Restrictions: needs-internet, flaky

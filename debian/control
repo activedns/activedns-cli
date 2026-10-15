@@ -1,0 +1,28 @@
+Source: activedns-cli
+Section: net
+Maintainer: Erlend Leiknes <dev@leikn.es>
+Build-Depends: debhelper-compat (= 14),
+               dh-sequence-golang,
+               golang-any (>= 2:1.26~),
+               golang-github-activedns-activedns-go-dev (>= 0.2.0),
+Standards-Version: 4.7.4
+Homepage: https://github.com/activedns/activedns-cli
+Vcs-Browser: https://github.com/activedns/activedns-cli
+Vcs-Git: https://github.com/activedns/activedns-cli.git
+XS-Go-Import-Path: github.com/activedns/activedns-cli
+
+Package: activedns
+Architecture: any
+Depends: ${misc:Depends},
+         ${shlibs:Depends},
+Static-Built-Using: ${misc:Static-Built-Using},
+Description: command line client for the ActiveDNS passive DNS database
+ activedns searches the passive DNS database at activedns.net for the names
+ that have been seen resolving to an address, and the addresses a name has
+ resolved to. A search is a domain, a wildcard such as *.example.com, an
+ address, a network or an AS number.
+ .
+ It prints one record per line with selectable fields and separator, or JSON,
+ and pages through large results up to a chosen limit. It works without an
+ account, using a public API token built into the program; a token of one's
+ own can be set in the environment.

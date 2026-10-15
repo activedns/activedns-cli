@@ -39,6 +39,8 @@ archives:
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
     files:
       - README.md
+      - LICENSE
+      - man/activedns.1
 
 nfpms:
   - id: deb
@@ -59,6 +61,14 @@ nfpms:
     contents:
       - src: README.md
         dst: /usr/share/doc/activedns/README.md
+        file_info:
+          mode: 0644
+      - src: LICENSE
+        dst: /usr/share/doc/activedns/copyright
+        file_info:
+          mode: 0644
+      - src: man/activedns.1
+        dst: /usr/share/man/man1/activedns.1
         file_info:
           mode: 0644
     deb:

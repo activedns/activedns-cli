@@ -1,0 +1,28 @@
+#!/usr/bin/make -f
+
+include /usr/share/dpkg/pkg-info.mk
+
+GOPKG := github.com/activedns/activedns-cli
+BUILDDIR := _build
+# explicit, or debhelper picks the upstream Makefile for the overrides
+DH_OPTS  := --buildsystem=golang --builddirectory=$(BUILDDIR)
+
+LDFLAGS := -X $(GOPKG)/internal/version.Version=$(DEB_VERSION_UPSTREAM) \
+           -X $(GOPKG)/internal/version.Date=$(shell date -u -d @$(SOURCE_DATE_EPOCH) +%Y-%m-%dT%H:%M:%SZ)
+
+%:
+	dh $@ $(DH_OPTS)
+
+# The Go module is in src/, but dh-golang copies the top of the source tree
+# to the import path: put src/ there instead.
+override_dh_auto_configure:
+	dh_auto_configure $(DH_OPTS)
+	rm -rf $(BUILDDIR)/src/$(GOPKG)
+	cp -a src $(BUILDDIR)/src/$(GOPKG)
+
+override_dh_auto_build:
+	dh_auto_build $(DH_OPTS) -- -ldflags "$(LDFLAGS)"
+
+# a program, not a library: install the binary only, not the Go source
+override_dh_auto_install:
+	dh_auto_install $(DH_OPTS) -- --no-source

@@ -16,7 +16,7 @@ jobs:
           fetch-depth: 0
       - uses: actions/setup-go@v5
         with:
-          go-version-file: src/go.mod
+          go-version: stable
           cache-dependency-path: src/go.sum
       - run: make check
       - uses: goreleaser/goreleaser-action@v6

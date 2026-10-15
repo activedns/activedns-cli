@@ -40,7 +40,22 @@ src/                     Go module github.com/activedns/activedns-cli
 .goreleaser.yaml         binaries, tarballs and .deb packages (nfpm) for linux amd64/arm64/386/armv7
 .github/workflows/       ci.yml: checks and a snapshot package; release.yml: publishes a tag
 Makefile                 local build and checks
+man/activedns.1          the manual page
+debian/                  Debian source packaging (dh-golang), for Debian and Kali
+LICENSE                  MIT
 ```
+
+## Debian packaging
+
+`debian/` builds the `activedns` package the way Debian and Kali do: from source, offline, with dh-golang. It
+needs Go 1.26 and the SDK packaged as `golang-github-activedns-activedns-go-dev`, a source-only package that
+exists only at build time. The release `.deb` files from GoReleaser are separate and need neither.
+
+Things to keep in step:
+
+- the `go` line in `src/go.mod` and `//go:debug default=go1.N` in `src/cmd/activedns/main.go`: dh-golang builds
+  without go.mod, and the directive keeps the current TLS and X.509 defaults in that build
+- `debian/changelog` gets an entry for each new upstream version
 
 ## Development
 

@@ -2,3 +2,11 @@
 /dist/
 .idea/workspace.xml
 .idea/shelf/
+# Debian package build output (dpkg-buildpackage in the source tree)
+/_build/
+/debian/.debhelper/
+/debian/activedns/
+/debian/tmp/
+/debian/files
+/debian/*.substvars
+/debian/debhelper-build-stamp
