@@ -1,0 +1,117 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"strconv"
+	"strings"
+	"time"
+
+	activedns "github.com/activedns/activedns-go"
+)
+
+// fields are the columns -format can name, and how each is written.
+// An unknown value is written as "-", so every line has the same number of
+// columns.
+var fields = map[string]func(activedns.Record) string{
+	"domain": func(r activedns.Record) string { return r.Domain },
+	"ip":     func(r activedns.Record) string { return r.IPAddress },
+	"as": func(r activedns.Record) string {
+		if r.ASN == 0 {
+			return "-"
+		}
+		return strconv.Itoa(r.ASN)
+	},
+	"time": func(r activedns.Record) string { return r.Observed.UTC().Format(time.RFC3339) },
+}
+
+const fieldNames = "domain, ip, as, time"
+
+// output holds the flags shared by the search commands.
+type output struct {
+	limit   int
+	json    bool
+	format  string
+	sep     string
+	columns []func(activedns.Record) string
+}
+
+func (o *output) register(fs *flag.FlagSet) {
+	fs.IntVar(&o.limit, "limit", 100, "stop after this many records; further pages are fetched as needed (0: no limit)")
+	fs.BoolVar(&o.json, "json", false, "print records as JSON, one per line")
+	fs.StringVar(&o.format, "format", "domain,ip,as,time", "comma-separated fields to print: "+fieldNames)
+	fs.StringVar(&o.sep, "sep", " ", "separator between the fields of -format")
+}
+
+// check validates the output flags after fs is parsed.
+func (o *output) check(fs *flag.FlagSet) error {
+	if o.json {
+		var conflict string
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "format" || f.Name == "sep" {
+				conflict = f.Name
+			}
+		})
+		if conflict != "" {
+			return usageError{"-json and -" + conflict + " cannot be used together"}
+		}
+		return nil
+	}
+	o.columns = nil
+	for _, name := range strings.Split(o.format, ",") {
+		field, ok := fields[strings.TrimSpace(name)]
+		if !ok {
+			return usageError{fmt.Sprintf("-format: unknown field %q (fields: %s)", name, fieldNames)}
+		}
+		o.columns = append(o.columns, field)
+	}
+	return nil
+}
+
+// print writes the records of page and of the pages after it, until the
+// limit is reached or there are no more.
+func (o *output) print(ctx context.Context, client *activedns.Client, page *activedns.Page, err error, w io.Writer) error {
+	bw := bufio.NewWriter(w)
+	defer bw.Flush()
+	enc := json.NewEncoder(bw)
+	values := make([]string, len(o.columns))
+
+	printed := 0
+	for err == nil {
+		for _, r := range page.Records {
+			if o.limit > 0 && printed >= o.limit {
+				return nil
+			}
+			if o.json {
+				if err := enc.Encode(r); err != nil {
+					return err
+				}
+			} else {
+				for i, column := range o.columns {
+					values[i] = column(r)
+				}
+				if _, err := fmt.Fprintln(bw, strings.Join(values, o.sep)); err != nil {
+					return err
+				}
+			}
+			printed++
+		}
+		if !page.HasMore || (o.limit > 0 && printed >= o.limit) {
+			return nil
+		}
+		// show what we have before waiting for the next page
+		if err := bw.Flush(); err != nil {
+			return err
+		}
+		page, err = client.Next(ctx, page)
+	}
+	if errors.Is(err, activedns.ErrNoMore) {
+		return nil
+	}
+	return err
+}

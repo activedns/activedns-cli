@@ -1,0 +1,85 @@
+# GoReleaser builds the binaries and Debian packages for a release.
+# A push of a tag v<version> runs it in .github/workflows/release.yml.
+# Locally: make snapshot (no tag needed, nothing is published).
+version: 2
+
+project_name: activedns
+
+before:
+  hooks:
+    - sh -c "cd src && go mod tidy -diff"
+
+builds:
+  - id: activedns
+    dir: src
+    main: ./cmd/activedns
+    binary: activedns
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X github.com/activedns/activedns-cli/internal/version.Version={{ .Version }}
+      - -X github.com/activedns/activedns-cli/internal/version.Commit={{ .ShortCommit }}
+      - -X github.com/activedns/activedns-cli/internal/version.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+      - "386"
+      - arm
+    goarm:
+      - "7"
+
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}{{ with .Arm }}v{{ . }}{{ end }}"
+    files:
+      - README.md
+
+nfpms:
+  - id: deb
+    package_name: activedns
+    file_name_template: "{{ .ConventionalFileName }}"
+    formats: [deb]
+    vendor: ActiveDNS
+    homepage: https://activedns.net
+    maintainer: Erlend Leiknes <dev@leikn.es>
+    description: |-
+      Command line client for the ActiveDNS passive DNS database
+       Queries activedns.net by domain, wildcard, address, network
+       and AS number.
+    license: MIT
+    section: net
+    priority: optional
+    bindir: /usr/bin
+    contents:
+      - src: README.md
+        dst: /usr/share/doc/activedns/README.md
+        file_info:
+          mode: 0644
+    deb:
+      lintian_overrides:
+        - statically-linked-binary
+
+checksum:
+  name_template: SHA256SUMS
+
+snapshot:
+  version_template: "{{ incpatch .Version }}~dev{{ .ShortCommit }}"
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+
+release:
+  draft: false
+  prerelease: auto
