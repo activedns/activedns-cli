@@ -146,6 +146,12 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		if isBrokenPipe(runErr) {
 			return nil
 		}
+		var limit *generate.LimitError
+		if errors.As(runErr, &limit) {
+			if advice := limitAdvice(limit); advice != "" {
+				return fmt.Errorf("%w\n%s", runErr, advice)
+			}
+		}
 		return runErr
 	}
 	if file != nil {
@@ -157,6 +163,29 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		reportGenerate(stderr, stats, anchorList, opt)
 	}
 	return nil
+}
+
+// limitAdvice says what a resource limit means for the options that were
+// asked for. Naming the cap that was reached is not enough to act on: the
+// frontier grows with the number of candidates delivered, so the useful
+// numbers are the rate this run reached and what that rate implies for the
+// -limit on the command line. The estimate is labelled as one, and a -limit
+// too large to serve at all gets the rate without a suggestion to raise a
+// flag that would not help.
+func limitAdvice(e *generate.LimitError) string {
+	held, processed, ok := e.Rates()
+	if !ok {
+		return ""
+	}
+	s := fmt.Sprintf("activedns: at that point it held %.1f and had processed %.1f search states per candidate;\n"+
+		"activedns: exact ranking needs a frontier that grows with -limit, so no fixed cap serves an unbounded one", held, processed)
+	frontier, expanded, ok := e.Need(e.Want)
+	if !ok {
+		return s + fmt.Sprintf("\nactivedns: -limit %d is past anything those rates can reach; lower it", e.Want)
+	}
+	return s + fmt.Sprintf("\nactivedns: at that rate -limit %d needs about -max-frontier %d -max-expanded %d\n"+
+		"activedns: (an estimate from one point, and a generous one: the rate falls as a run goes on)",
+		e.Want, frontier, expanded)
 }
 
 type jsonCandidate struct {

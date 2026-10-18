@@ -53,6 +53,56 @@ func TestGenerate(t *testing.T) {
 	}
 }
 
+// TestGenerateLimitSaysWhatToSet checks that hitting a resource limit leaves
+// the caller able to act. Naming the cap that was reached is not enough: the
+// frontier grows with the number of candidates, so the message has to carry
+// the rate and what it implies for the -limit that was asked for.
+func TestGenerateLimitSaysWhatToSet(t *testing.T) {
+	chain := trainFixture(t)
+	code, stdout, stderr := cli(t, "generate", "-chain", chain, "-zone", "example.com",
+		"-offline", "-limit", "100000", "-max-frontier", "500")
+	if code != exitError {
+		t.Fatalf("exit %d, want %d: an incomplete result is an error", code, exitError)
+	}
+	// Everything printed before the stop is still a correct prefix of the
+	// ranking, and still only result data.
+	if len(outLines(stdout)) == 0 {
+		t.Error("the run printed no candidates at all before stopping")
+	}
+	for _, want := range []string{
+		"the frontier limit of 500 was reached",
+		"the result is incomplete",
+		"search states per candidate",
+		"no fixed cap serves an unbounded one",
+		"-limit 100000 needs about -max-frontier ",
+		"-max-expanded ",
+		"an estimate from one point",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr does not contain %q:\n%s", want, stderr)
+		}
+	}
+	// The suggestion is a number a caller can pass straight back in, and it
+	// has to be larger than the cap that just failed.
+	suggested := 0
+	if _, err := fmt.Sscanf(stderr[strings.Index(stderr, "-max-frontier "):], "-max-frontier %d", &suggested); err != nil {
+		t.Fatalf("no number after -max-frontier in:\n%s", stderr)
+	}
+	if suggested <= 500 {
+		t.Errorf("the suggested -max-frontier %d is not above the 500 that failed", suggested)
+	}
+	// A limit nothing could serve gets the rate and a plain statement, not a
+	// flag value that would not help either.
+	_, _, stderr = cli(t, "generate", "-chain", chain, "-zone", "example.com",
+		"-offline", "-limit", fmt.Sprint(1<<62), "-max-frontier", "500")
+	if !strings.Contains(stderr, "is past anything those rates can reach") {
+		t.Errorf("an unservable -limit got no plain answer:\n%s", stderr)
+	}
+	if strings.Contains(stderr, "needs about -max-frontier") {
+		t.Errorf("an unservable -limit still got a flag suggestion:\n%s", stderr)
+	}
+}
+
 // TestGenerateMakesNoNetworkCall is the offline guarantee: the test fails on
 // any attempt to build a client or to send a request.
 func TestGenerateMakesNoNetworkCall(t *testing.T) {

@@ -329,6 +329,16 @@ and
 The most search states held at once (default 250000). Reaching it stops the
 run with an explicit error saying how many candidates were delivered; the
 output so far is correct but incomplete.
+.IP
+The frontier grows with the number of candidates delivered, so no fixed value
+serves an unbounded
+.BR \-limit .
+The error reports the states held and processed per candidate that the run
+actually reached, and what that rate implies for the
+.B \-limit
+that was asked for, so the next attempt can be set from a measurement rather
+than guessed. The estimate is a straight line through one point and the rate
+falls as a run goes on, so it is generous.
 .TP
 .BI \-max\-expanded " n"
 The most search states processed (default 5000000), with the same behaviour

@@ -392,6 +392,67 @@ func TestResourceLimits(t *testing.T) {
 			t.Fatalf("err = %v, want a LimitError", err)
 		}
 	})
+	t.Run("the error carries the growth the run measured", func(t *testing.T) {
+		var got int
+		_, err := generate.Run(context.Background(), m,
+			generate.Options{Anchors: []string{"example.com"}, Limit: 10000, MaxFrontier: 500},
+			func(generate.Candidate) error { got++; return nil })
+		var limit *generate.LimitError
+		if !errors.As(err, &limit) {
+			t.Fatalf("err = %v, want a LimitError", err)
+		}
+		if limit.Want != 10000 {
+			t.Errorf("Want = %d, want the 10000 that was asked for", limit.Want)
+		}
+		if limit.Frontier <= limit.Value {
+			t.Errorf("Frontier = %d, want more than the cap of %d that stopped the run", limit.Frontier, limit.Value)
+		}
+		if limit.Expanded <= 0 {
+			t.Errorf("Expanded = %d, want the states the run processed", limit.Expanded)
+		}
+		held, processed, ok := limit.Rates()
+		if !ok {
+			t.Fatal("Rates reported nothing although the run delivered candidates")
+		}
+		if want := float64(limit.Frontier) / float64(got); held != want {
+			t.Errorf("held = %v, want %v", held, want)
+		}
+		if want := float64(limit.Expanded) / float64(got); processed != want {
+			t.Errorf("processed = %v, want %v", processed, want)
+		}
+		// The suggestion scales with the limit asked for, and is at least
+		// what this run already needed: a suggestion below the cap that
+		// just failed would send the caller round the same loop.
+		frontier, expanded, ok := limit.Need(limit.Want)
+		if !ok {
+			t.Fatal("Need gave no estimate for the limit that was asked for")
+		}
+		if frontier <= limit.Value {
+			t.Errorf("Need suggests -max-frontier %d, not more than the %d that failed", frontier, limit.Value)
+		}
+		if expanded <= limit.Expanded {
+			t.Errorf("Need suggests -max-expanded %d, not more than the %d already processed", expanded, limit.Expanded)
+		}
+		bigger, _, _ := limit.Need(2 * limit.Want)
+		if bigger <= frontier {
+			t.Errorf("twice the limit suggests %d, not more than %d", bigger, frontier)
+		}
+		// Two significant digits, so an extrapolation does not read like a
+		// measurement.
+		if s := fmt.Sprint(frontier); len(strings.Trim(s[2:], "0")) != 0 && frontier >= 100 {
+			t.Errorf("-max-frontier %d is not rounded to two significant digits", frontier)
+		}
+		if _, _, ok := limit.Need(0); ok {
+			t.Error("Need gave an estimate for a limit of zero")
+		}
+		if _, _, ok := limit.Need(1 << 62); ok {
+			t.Error("Need extrapolated to a value it cannot express")
+		}
+		var empty generate.LimitError
+		if _, _, ok := empty.Rates(); ok {
+			t.Error("Rates reported a rate for a run that delivered nothing")
+		}
+	})
 	t.Run("a small limit stops quickly", func(t *testing.T) {
 		_, st := run(t, m, generate.Options{Anchors: []string{"example.com"}, Limit: 1})
 		if st.Emitted != 1 {

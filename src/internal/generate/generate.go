@@ -83,15 +83,68 @@ type Stats struct {
 
 // A LimitError says a resource limit stopped the search. The run is
 // incomplete and reports how many candidates it had already delivered.
+//
+// It also records what the search was holding and had processed at that
+// point, because the limit on its own does not tell a caller what to set
+// instead. The frontier grows with the number of candidates delivered — each
+// cursor pop replaces itself with a successor and the advanced cursor — so a
+// large enough Limit cannot be served by any fixed cap, and the rate this run
+// reached is the only honest basis for an estimate.
 type LimitError struct {
-	Limit   string
-	Value   int
-	Emitted int
+	Limit    string
+	Value    int
+	Emitted  int
+	Want     int // candidates that were asked for
+	Frontier int // states held when the limit stopped the run
+	Expanded int // states processed when the limit stopped the run
 }
 
 func (e *LimitError) Error() string {
 	return fmt.Sprintf("the %s limit of %d was reached after %d candidates; the result is incomplete",
 		e.Limit, e.Value, e.Emitted)
+}
+
+// Rates returns the states held and the states processed per candidate
+// delivered, which is what the run measured about its own growth. It returns
+// false when nothing was delivered and there is no rate to report.
+func (e *LimitError) Rates() (held, processed float64, ok bool) {
+	if e.Emitted <= 0 {
+		return 0, 0, false
+	}
+	n := float64(e.Emitted)
+	return float64(e.Frontier) / n, float64(e.Expanded) / n, true
+}
+
+// Need estimates the two caps a run of limit candidates would need, by
+// extrapolating the rates above. It is a straight line through one measured
+// point, and the growth per candidate falls as a run goes on, so the estimate
+// is generous rather than tight; the values are rounded to two significant
+// digits so they do not read like measurements. It returns false when there is
+// no rate to extrapolate, or when the estimate is too large to express.
+func (e *LimitError) Need(limit int) (frontier, expanded int, ok bool) {
+	held, processed, ok := e.Rates()
+	if !ok || limit <= 0 {
+		return 0, 0, false
+	}
+	f, x := held*float64(limit), processed*float64(limit)
+	if f > maxEstimate || x > maxEstimate {
+		return 0, 0, false
+	}
+	return roundUpTo2(f), roundUpTo2(x), true
+}
+
+// maxEstimate keeps an extrapolation inside an int with room to round up.
+const maxEstimate = 1e17
+
+func roundUpTo2(v float64) int {
+	if v <= 0 {
+		return 0
+	}
+	step := math.Pow(10, math.Floor(math.Log10(v))-1)
+	if step < 1 {
+		step = 1
+	}
+	return int(math.Ceil(v/step) * step)
 }
 
 // phases of the DNS grammar a state is in. The machine is what keeps a label
@@ -201,7 +254,7 @@ func Run(ctx context.Context, m *model.Model, opt Options, emit func(Candidate) 
 		it := heap.Pop(&g.q).(*item)
 		g.st.Expanded++
 		if g.st.Expanded > opt.MaxExpanded {
-			return g.st, &LimitError{"expanded node", opt.MaxExpanded, g.st.Emitted}
+			return g.st, g.limitError("expanded node", opt.MaxExpanded)
 		}
 
 		var err error
@@ -217,10 +270,24 @@ func Run(ctx context.Context, m *model.Model, opt Options, emit func(Candidate) 
 			return g.st, err
 		}
 		if g.q.Len() > opt.MaxFrontier {
-			return g.st, &LimitError{"frontier", opt.MaxFrontier, g.st.Emitted}
+			return g.st, g.limitError("frontier", opt.MaxFrontier)
 		}
 	}
 	return g.st, nil
+}
+
+// limitError records the state of the run alongside the limit that stopped
+// it, so the caller can say what a larger run would cost instead of only
+// which cap was reached.
+func (g *gen) limitError(which string, value int) *LimitError {
+	return &LimitError{
+		Limit:    which,
+		Value:    value,
+		Emitted:  g.st.Emitted,
+		Want:     g.opt.Limit,
+		Frontier: g.q.Len(),
+		Expanded: g.st.Expanded,
+	}
 }
 
 func (g *gen) push(it *item) {

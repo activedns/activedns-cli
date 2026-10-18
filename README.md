@@ -83,9 +83,24 @@ exists**, and it is not the summed probability of every way to spell it. `-json`
 A known zone is a condition, not a guess: only the new labels in front of it cost anything, so a long or unusual
 zone name such as `customer-12341.example.com` does not push its candidates down the list.
 
-Reaching `-max-frontier` or `-max-expanded` stops the run with an explicit error naming how many candidates were
-delivered. The output up to that point is correct but incomplete; it is never quietly truncated and presented as
-the full top K.
+Exact ranking has a price: the frontier grows with the number of candidates delivered, so no fixed
+`-max-frontier` serves an unbounded `-limit`. Reaching `-max-frontier` or `-max-expanded` stops the run with an
+explicit error naming how many candidates were delivered, the states held and processed per candidate that the
+run reached, and what that rate implies for the `-limit` that was asked for:
+
+```
+$ activedns generate -chain words.mc -zone example.com -offline -limit 1000000000 > /dev/null
+activedns: the frontier limit of 250000 was reached after 180891 candidates; the result is incomplete
+activedns: at that point it held 1.4 and had processed 5.8 search states per candidate;
+activedns: exact ranking needs a frontier that grows with -limit, so no fixed cap serves an unbounded one
+activedns: at that rate -limit 1000000000 needs about -max-frontier 1400000000 -max-expanded 5800000000
+activedns: (an estimate from one point, and a generous one: the rate falls as a run goes on)
+```
+
+The output up to that point is correct but incomplete; it is never quietly truncated and presented as the full
+top K. If a number that large is what you want, a ranked search is the wrong tool — past a few hundred thousand
+candidates the tail is the model spelling nearly arbitrary letter sequences, and a sampler or a restricted
+grammar costs no memory per candidate.
 
 ### What the model cannot tell you
 
