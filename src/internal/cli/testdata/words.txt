@@ -1,0 +1,21 @@
+# A small synthetic fixture for the offline tests. It is not ActiveDNS data.
+ftp
+ftp-prod
+ftp-test
+api
+api-prod
+api-test
+www
+www-01
+www-02
+www-04
+web-prod-01
+web-prod-02
+web-test-01
+web-test-02
+mail
+mail1
+mail2
+backup
+backup-prod
+backup-test

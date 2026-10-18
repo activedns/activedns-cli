@@ -21,6 +21,103 @@ The CLI has its own public token built in, so it works without an account. Its l
 rate are shared by everyone using it. Set `ACTIVEDNS_TOKEN` to use a token of your own instead; combined searches
 need one.
 
+## Hostname candidates, offline
+
+`markov-train`, `generate` and `markov-inspect` are a separate part of the program that never touches the
+network. They train a local model from a wordlist and suggest hostname candidates from it. Nothing is resolved,
+nothing is scanned, and nothing is reported back.
+
+The whole flow, with any wordlist of one DNS label per line:
+
+```
+activedns markov-train -input words.txt -output words.mc
+activedns markov-inspect -chain words.mc
+activedns generate -chain words.mc -zone example.com -offline -limit 10000
+```
+
+The last command prints `www.example.com`, `api.example.com`, … one FQDN per line, cheapest first, with nothing
+else on stdout — so it pipes straight into a resolver:
+
+```
+activedns generate -chain words.mc -zone example.com -offline -limit 10000 | dnsx -silent -rl 100
+```
+
+With a local file of known zones, each of them becomes a starting point as well, and the target itself is always
+among them. `-limit` counts unique candidates in total across all of them, not per zone:
+
+```
+printf 'dev.example.com\nprod.eu.example.com\ncustomer-12341.example.com\n' > zones.txt
+activedns zones -zone example.com -zones-file zones.txt -offline
+activedns generate -chain words.mc -zone example.com \
+  -subzones -zones-file zones.txt -offline -limit 10000 -output candidates.txt
+```
+
+`-words` gives the labels on their own, with no domain suffix, and `-exclude known.txt` leaves out names you
+already have (they do not use up `-limit`):
+
+```
+activedns generate -chain words.mc -words -offline -limit 1000
+```
+
+### How a candidate is built
+
+One Markov chain runs over three kinds of token at once: single characters, sub-words learned from the data, and
+numeric patterns such as `{N2}`. A pattern is one atomic token, keeps its width and keeps leading zeros, so
+`{N2}` covers `00` to `99`. No word is built in — the vocabulary comes from the input. Trained on a list
+containing `www-01`, `www-02`, `ftp-prod` and `api-test`, the model generates combinations that were never in
+it, such as `www-prod` or `api-01`:
+
+```
+$ activedns markov-inspect -chain words.mc -text ftp-prod-04
+tokens:               [ftp] [-] [prod] [-] [0] [4]
+$ activedns markov-inspect -chain words.mc -text www-04
+tokens:               [www] [-] {N2}
+slots:                {N2}=04
+```
+
+Candidates come out in ascending cost from a uniform-cost search, so the output is exactly the top K by score.
+A score is the cost of the cheapest way the model can spell that name. **It is not a probability that the host
+exists**, and it is not the summed probability of every way to spell it. `-json` reports it as `cost`, with the
+`model_id` and `rank_mode` that produced it.
+
+A known zone is a condition, not a guess: only the new labels in front of it cost anything, so a long or unusual
+zone name such as `customer-12341.example.com` does not push its candidates down the list.
+
+Reaching `-max-frontier` or `-max-expanded` stops the run with an explicit error naming how many candidates were
+delivered. The output up to that point is correct but incomplete; it is never quietly truncated and presented as
+the full top K.
+
+### What the model cannot tell you
+
+A plain wordlist is enough to build and test the algorithm, but it cannot say how common a label is across
+organizations, which zones exist, or how names are spread through the DNS hierarchy. A model trained on single
+labels has learned no hierarchy at all, and says so: `markov-inspect` reports its `corpus kind` and the unit its
+support counts, and a dictionary model does not claim the `multi_label` capability.
+
+Looking up a domain's zones automatically, rather than from `-zones-file`, is not implemented. Asking for it
+says so instead of returning a built-in list.
+
+### Tuning, and one measured result
+
+`man activedns` documents every option. The defaults are development starting points, and `src/internal/eval`
+holds the harness that measures them — a deterministic split by whole word, then coverage of the held back words
+under the same candidate budget:
+
+```
+cd src && ACTIVEDNS_EVAL_WORDS=/path/to/words.txt go test -v -timeout 30m ./internal/eval
+```
+
+Measured on a 142 000 word English dictionary, the default `-vocab-size 2048` generalizes **worse** than no
+sub-words at all — 10.8% of held back words within 100 000 candidates, against 12.5% for characters only. The
+best setting on that corpus is `-vocab-size 128`, at 19.8%. With 2048 merges a typical English word becomes
+about three tokens, so a context of three sees nearly the whole word and the model memorizes rather than
+generalizes.
+
+The default is left at 2048 because that measurement is from a language dictionary, not from DNS names, where
+labels are short, reuse `www`, `api` and `prod` heavily, and contain digits. **If you are training on a word
+list like this one, pass `-vocab-size 128`.** [MARKOV-REPORT.md](MARKOV-REPORT.md) has the full grid, the
+benchmarks and what is not implemented yet.
+
 ## Install
 
 Download the `.deb` for your architecture from the
@@ -36,6 +133,14 @@ sudo apt install ./activedns_<version>_amd64.deb
 src/                     Go module github.com/activedns/activedns-cli
   cmd/activedns/         main package: the activedns binary
   internal/cli/          commands and flag parsing
+  internal/hostname/     the ASCII hostname profile: normalization, syntax, wire length
+  internal/corpus/       training input; the seam a later DNS export plugs into
+  internal/tokenizer/    typed tokens, numeric pattern families, protected BPE
+  internal/model/        the trained model: n-grams, value distributions, format, training
+  internal/generate/     the uniform-cost search over candidates
+  internal/anchors/      starting points: the target and its known zones
+  internal/eval/         the offline evaluation harness and ablations
+  internal/modeltest/    hand written models for tests
   internal/version/      version information, set at link time
 .goreleaser.yaml         binaries, tarballs and .deb packages (nfpm) for linux amd64/arm64/386/armv7
 .github/workflows/       ci.yml: checks and a snapshot package; release.yml: publishes a tag

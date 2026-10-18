@@ -20,12 +20,20 @@ const usage = `Usage: activedns <command> [options]
 Commands:
   query <query>   search by domain, wildcard (*.example.com), address, network or AS number
   combined        search by domain together with a network or AS number (needs a token)
+  markov-train    train a local hostname model from a wordlist
+  generate        stream ranked hostname candidates from a model
+  markov-inspect  show what a trained model contains
+  zones           list the known descendant zones of a domain
   version         print the version
 
 Environment:
   ACTIVEDNS_TOKEN  your own API token; without it the CLI's public token is used
 
 Run 'activedns <command> -h' for the options of a command.
+
+markov-train, markov-inspect and generate work entirely offline. A model score
+ranks how the model would generate a name; it is not a probability that the
+host exists.
 
 Powered by https://activedns.net/
 `
@@ -44,6 +52,14 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		err = runQuery(ctx, rest, stdout, stderr)
 	case "combined":
 		err = runCombined(ctx, rest, stdout, stderr)
+	case "markov-train":
+		err = runMarkovTrain(ctx, rest, stdout, stderr)
+	case "generate":
+		err = runGenerate(ctx, rest, stdout, stderr)
+	case "markov-inspect":
+		err = runMarkovInspect(ctx, rest, stdout, stderr)
+	case "zones":
+		err = runZones(ctx, rest, stdout, stderr)
 	case "version", "-version", "--version":
 		fmt.Fprintf(stdout, "activedns %s (commit %s, built %s, activedns-go %s)\n",
 			version.Version, version.Commit, version.Date, activedns.Version)
@@ -58,6 +74,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case err == nil:
 		return exitOK
 	case errors.Is(err, flag.ErrHelp):
+		return exitOK
+	case isBrokenPipe(err):
+		// A reader that closed the pipe ended the run on purpose.
 		return exitOK
 	case errors.As(err, new(usageError)):
 		fmt.Fprintf(stderr, "activedns: %v\n", err)
@@ -82,6 +101,9 @@ func token() string {
 	return publicToken
 }
 
-func newClient() (*activedns.Client, error) {
+// newClient builds the API client. It is a variable so that a test can prove
+// a command never asks for one: markov-train, markov-inspect and an offline
+// generate must reach no network at all.
+var newClient = func() (*activedns.Client, error) {
 	return activedns.NewClient("activedns-cli/"+version.Version, activedns.WithToken(token()))
 }
