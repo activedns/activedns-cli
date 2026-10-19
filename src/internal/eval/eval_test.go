@@ -59,25 +59,21 @@ func TestSplitIsDeterministicAndDisjoint(t *testing.T) {
 // the real comparison needs a real wordlist, which the environment variable
 // supplies.
 func TestAblations(t *testing.T) {
-	labels := fixture
+	entries := corpus.Unweighted(fixture)
 	budgets := Budgets(5000, 100, 1000, 5000)
 	if path := os.Getenv(wordsEnv); path != "" {
-		f, err := os.Open(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer f.Close()
-		read, stats, err := corpus.ReadLabels(context.Background(), f, false, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("corpus %s: %d lines, %d usable, %d unique", path, stats.Lines, stats.Valid, stats.Unique)
-		labels = read
+		read, stats := readCorpus(t, path)
+		entries = read
 		budgets = Budgets(100000, 1000, 10000, 100000)
+		if stats.Weighted() {
+			t.Logf("the corpus carries counts, total weight %d; they scale the "+
+				"transition probabilities, and coverage below is still of distinct held back words",
+				stats.TotalWeight)
+		}
 	}
 
-	train, dev, _ := Split(labels, 20, 20)
-	t.Logf("split: %d training, %d development, %d held back for a final test", len(train), len(dev), len(labels)-len(train)-len(dev))
+	train, dev, _ := SplitEntries(entries, 20, 20)
+	t.Logf("split: %d training, %d development, %d held back for a final test", len(train), len(dev), len(entries)-len(train)-len(dev))
 
 	var results []Result
 	for _, a := range Ablations(3, 2048, 3) {
@@ -129,16 +125,8 @@ func TestVocabularyGrid(t *testing.T) {
 	if path == "" {
 		t.Skipf("set %s to a wordlist to measure the vocabulary grid", wordsEnv)
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	labels, _, err := corpus.ReadLabels(context.Background(), f, false, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	train, dev, _ := Split(labels, 20, 20)
+	entries, _ := readCorpus(t, path)
+	train, dev, _ := SplitEntries(entries, 20, 20)
 	budgets := Budgets(100000, 10000, 100000)
 
 	var results []Result
@@ -160,9 +148,28 @@ func TestVocabularyGrid(t *testing.T) {
 // be called context without shadowing the package.
 func context2() context.Context { return context.Background() }
 
+// readCorpus reads a wordlist in either format, with its counts if it has
+// them: a harness that silently dropped the counts would measure a different
+// model from the one the command trains.
+func readCorpus(t *testing.T, path string) ([]corpus.Entry, corpus.Stats) {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	entries, stats, err := corpus.ReadEntries(context.Background(), f, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("corpus %s: %d lines, %d usable, %d unique, %d with a count",
+		path, stats.Lines, stats.Valid, stats.Unique, stats.Counted)
+	return entries, stats
+}
+
 func TestRunChecksBudgets(t *testing.T) {
 	train, dev, _ := Split(fixture, 20, 20)
-	if _, err := Run(context.Background(), Ablations(3, 128, 3)[0], train, dev, nil); err == nil {
+	if _, err := Run(context.Background(), Ablations(3, 128, 3)[0], corpus.Unweighted(train), dev, nil); err == nil {
 		t.Error("Run accepted an empty budget list")
 	}
 }

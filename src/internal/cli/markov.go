@@ -69,7 +69,7 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	defer closeInput()
 
-	labels, stats, err := corpus.ReadLabels(ctx, r, *strict, *maxLine)
+	entries, stats, err := corpus.ReadEntries(ctx, r, *strict, *maxLine)
 	if err != nil {
 		return err
 	}
@@ -77,11 +77,24 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	for _, reason := range stats.ReasonsSorted() {
 		fmt.Fprintf(stderr, "markov-train: skipped %s: %s\n", plural(stats.Reasons[reason], "line"), reason)
 	}
-	if len(labels) == 0 {
+	// What the input was weighted by belongs on stderr before training, not
+	// only in the model: a file meant to carry counts that turns out not to
+	// is a silent change of meaning otherwise.
+	switch {
+	case stats.Mixed():
+		fmt.Fprintf(stderr, "markov-train: %s of %d carried a count and the rest did not; the rest weigh 1 each\n",
+			plural(stats.Counted, "line"), stats.Valid)
+	case stats.Weighted():
+		fmt.Fprintf(stderr, "markov-train: every line carried a count, %d in total; counts scale the transition probabilities\n",
+			stats.TotalWeight)
+	default:
+		fmt.Fprintln(stderr, "markov-train: no counts in the input, so every label weighs 1")
+	}
+	if len(entries) == 0 {
 		return fmt.Errorf("%s: %w", *input, model.ErrNoData)
 	}
 
-	m, err := model.Train(ctx, labels, model.TrainOptions{
+	m, err := model.Train(ctx, entries, model.TrainOptions{
 		CorpusKind:        string(corpus.KindLabelDictionary),
 		SupportKind:       model.SupportUniqueEntry,
 		MaxContext:        *contextTokens,
@@ -99,6 +112,7 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	m.Statistics.InputLines = stats.Lines
 	m.Statistics.SkippedLines = stats.Skipped
+	m.Statistics.CountedLines = stats.Counted
 	if len(stats.Reasons) > 0 {
 		m.Statistics.SkipReasons = stats.Reasons
 	}
@@ -175,11 +189,12 @@ func runMarkovInspect(ctx context.Context, args []string, stdout, stderr io.Writ
 	p("support thresholds", "pair %d, pattern %d, context %d",
 		m.Training.MinPairSupport, m.Training.MinPatternSupport, m.Training.MinContextSupport)
 	p("smoothing", "tau %g, alpha %g, epsilon %g", m.Training.Tau, m.Training.Alpha, m.Training.Epsilon)
-	p("input lines", "%d read, %d skipped", st.InputLines, st.SkippedLines)
+	p("weight policy", "%s", weightDescription(m.Training.WeightPolicy))
+	p("input lines", "%d read, %d skipped, %d with a count", st.InputLines, st.SkippedLines, st.CountedLines)
 	for _, reason := range sortedReasons(st.SkipReasons) {
 		p("  skipped", "%d: %s", st.SkipReasons[reason], reason)
 	}
-	p("training entries", "%d", st.Entries)
+	p("training entries", "%d, total weight %d", st.Entries, st.TotalWeight)
 	p("tokens", "%d (%d structural, %d characters, %d numeric patterns, %d learned merges)",
 		st.Tokens, st.StructuralTokens, st.BaseLiterals, st.NumericTokens, st.LearnedMerges)
 	p("tokens per entry", "%.2f", st.TokensPerEntry)
@@ -241,6 +256,19 @@ func supportDescription(kind string) string {
 		return kind + " (one registrable domain)"
 	}
 	return kind
+}
+
+// weightDescription says what the stored weights mean. A count scales the
+// transition probabilities and nothing else: it is not evidence that a name
+// resolves, and the structural thresholds never saw it.
+func weightDescription(policy string) string {
+	switch policy {
+	case model.WeightPolicyUniform:
+		return policy + " (no counts in the input; every label weighs 1)"
+	case model.WeightPolicyCounts:
+		return policy + " (input counts scale the transition probabilities only)"
+	}
+	return policy
 }
 
 func sortedReasons(m map[string]int) []string {

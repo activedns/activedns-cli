@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/activedns/activedns-cli/internal/corpus"
 	"github.com/activedns/activedns-cli/internal/generate"
 	"github.com/activedns/activedns-cli/internal/model"
 	"github.com/activedns/activedns-cli/internal/modeltest"
@@ -580,7 +581,7 @@ var fixtureLabels = []string{
 
 func trainFixture(t *testing.T) *model.Model {
 	t.Helper()
-	m, err := model.Train(context.Background(), fixtureLabels, model.TrainOptions{
+	m, err := model.Train(context.Background(), corpus.Unweighted(fixtureLabels), model.TrainOptions{
 		CorpusKind: "label_dictionary", SupportKind: model.SupportUniqueEntry,
 		MaxContext: 3, VocabSize: 128,
 		MinPairSupport: 2, MinPatternSupport: 2, MinContextSupport: 1,
@@ -593,7 +594,7 @@ func trainFixture(t *testing.T) *model.Model {
 }
 
 func BenchmarkGenerate(b *testing.B) {
-	m, err := model.Train(context.Background(), fixtureLabels, model.TrainOptions{
+	m, err := model.Train(context.Background(), corpus.Unweighted(fixtureLabels), model.TrainOptions{
 		CorpusKind: "label_dictionary", SupportKind: model.SupportUniqueEntry,
 		MaxContext: 3, VocabSize: 128,
 		MinPairSupport: 2, MinPatternSupport: 2, MinContextSupport: 1,

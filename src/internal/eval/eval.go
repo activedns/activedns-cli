@@ -16,6 +16,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/activedns/activedns-cli/internal/corpus"
 	"github.com/activedns/activedns-cli/internal/generate"
 	"github.com/activedns/activedns-cli/internal/model"
 )
@@ -37,6 +38,26 @@ func Split(labels []string, devPercent, testPercent int) (train, dev, test []str
 		default:
 			train = append(train, l)
 		}
+	}
+	return train, dev, test
+}
+
+// SplitEntries partitions weighted entries the same way, by the label alone,
+// and returns the training part with its weights intact. A held back word is a
+// label and nothing else: what is measured is whether the model can spell a
+// word it never saw, and the count it would have carried is not part of that
+// question.
+func SplitEntries(entries []corpus.Entry, devPercent, testPercent int) (train []corpus.Entry, dev, test []string) {
+	weight := make(map[string]uint64, len(entries))
+	labels := make([]string, 0, len(entries))
+	for _, e := range entries {
+		weight[e.Label] = e.Weight
+		labels = append(labels, e.Label)
+	}
+	trainLabels, dev, test := Split(labels, devPercent, testPercent)
+	train = make([]corpus.Entry, 0, len(trainLabels))
+	for _, l := range trainLabels {
+		train = append(train, corpus.Entry{Label: l, Weight: weight[l]})
 	}
 	return train, dev, test
 }
@@ -115,7 +136,7 @@ func (r Result) CoverageAt(budget int) float64 {
 // budgets must be ascending. The largest is the number of candidates actually
 // generated; the smaller ones are prefixes of that same run, so the lists are
 // comparable and nothing is trained or sampled separately per budget.
-func Run(ctx context.Context, a Ablation, train, held []string, budgets []int) (Result, error) {
+func Run(ctx context.Context, a Ablation, train []corpus.Entry, held []string, budgets []int) (Result, error) {
 	r := Result{Name: a.Name, Held: len(held), Coverage: map[int]int{}}
 	if len(budgets) == 0 {
 		return r, fmt.Errorf("no candidate budget given")

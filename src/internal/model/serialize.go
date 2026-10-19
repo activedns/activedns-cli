@@ -80,8 +80,8 @@ type wireTrans struct {
 }
 
 type wireNext struct {
-	Token   TokenID `json:"t"`
-	Support uint64  `json:"s"`
+	Token  TokenID `json:"t"`
+	Weight uint64  `json:"w"`
 }
 
 type wireContext struct {
@@ -96,8 +96,8 @@ type wireValues struct {
 }
 
 type wireValue struct {
-	Value   string `json:"v"`
-	Support uint64 `json:"s"`
+	Value  string `json:"v"`
+	Weight uint64 `json:"w"`
 }
 
 func toWire(m *Model) *wireModel {
@@ -130,7 +130,7 @@ func toWire(m *Model) *wireModel {
 	for i, t := range m.Transitions {
 		next := make([]wireNext, len(t.Next))
 		for j, n := range t.Next {
-			next[j] = wireNext{Token: n.Token, Support: n.Support}
+			next[j] = wireNext{Token: n.Token, Weight: n.Weight}
 		}
 		w.Transitions[i] = wireTrans{History: t.History, Next: next}
 	}
@@ -142,7 +142,7 @@ func toWire(m *Model) *wireModel {
 	for i, s := range m.PatternValues {
 		vals := make([]wireValue, len(s.Values))
 		for j, v := range s.Values {
-			vals[j] = wireValue{Value: v.Value, Support: v.Support}
+			vals[j] = wireValue{Value: v.Value, Weight: v.Weight}
 		}
 		w.PatternValues[i] = wireValues{History: s.History, Width: s.Width, Values: vals}
 	}
@@ -202,7 +202,7 @@ func fromWire(w *wireModel) (*Model, error) {
 	for i, t := range w.Transitions {
 		next := make([]Next, len(t.Next))
 		for j, n := range t.Next {
-			next[j] = Next{Token: n.Token, Support: n.Support}
+			next[j] = Next{Token: n.Token, Weight: n.Weight}
 		}
 		m.Transitions[i] = Transition{History: t.History, Next: next}
 	}
@@ -214,7 +214,7 @@ func fromWire(w *wireModel) (*Model, error) {
 	for i, s := range w.PatternValues {
 		vals := make([]Value, len(s.Values))
 		for j, v := range s.Values {
-			vals[j] = Value{Value: v.Value, Support: v.Support}
+			vals[j] = Value{Value: v.Value, Weight: v.Weight}
 		}
 		m.PatternValues[i] = ValueSet{History: s.History, Width: s.Width, Values: vals}
 	}
@@ -245,6 +245,7 @@ func (m *Model) SetID() error {
 	w.ModelID = ""
 	w.Statistics.InputLines = 0
 	w.Statistics.SkippedLines = 0
+	w.Statistics.CountedLines = 0
 	w.Statistics.SkipReasons = nil
 
 	var buf bytes.Buffer
@@ -320,13 +321,32 @@ func Read(r io.Reader) (*Model, error) {
 		defer zr.Close()
 		src = zr
 	}
-	var w wireModel
-	dec := json.NewDecoder(&limitReader{r: src, left: MaxJSONBytes + 1})
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&w); err != nil {
+	// The whole payload is read once and then decoded twice: first loosely,
+	// for the format version alone, and then strictly. A file from another
+	// version has fields this build does not know, and the strict decode
+	// would report one of those instead of the version, which is the one
+	// thing that would tell a reader what is actually wrong.
+	payload, err := io.ReadAll(&limitReader{r: src, left: MaxJSONBytes + 1})
+	if err != nil {
 		if errors.Is(err, ErrTooLarge) {
 			return nil, err
 		}
+		return nil, fmt.Errorf("reading the model: %w", err)
+	}
+	var version struct {
+		FormatVersion int `json:"format_version"`
+	}
+	if err := json.Unmarshal(payload, &version); err != nil {
+		return nil, fmt.Errorf("the model file is not a valid model: %w", err)
+	}
+	if version.FormatVersion != FormatVersion {
+		return nil, fmt.Errorf("model format version %d is not supported (this build reads version %d); train the model again",
+			version.FormatVersion, FormatVersion)
+	}
+	var w wireModel
+	dec := json.NewDecoder(bytes.NewReader(payload))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&w); err != nil {
 		return nil, fmt.Errorf("the model file is not a valid model: %w", err)
 	}
 	m, err := fromWire(&w)

@@ -7,7 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
+	"strings"
+
+	"github.com/activedns/activedns-cli/internal/corpus"
 
 	"github.com/activedns/activedns-cli/internal/tokenizer"
 )
@@ -39,24 +43,68 @@ type TrainOptions struct {
 // file is written in that case.
 var ErrNoData = errors.New("no valid training data")
 
-// Train builds a model from normalized labels.
-//
-// Each distinct label is one source unit, and a feature gets at most one vote
-// per unit, so a word repeated in the input does not count twice. The labels
-// are sorted and deduplicated here rather than being assumed so: the same data
-// in a different order has to give the same counters, byte for byte, and that
-// guarantee should not rest on what the caller remembered to do.
-//
-// The steps are the numeric family analysis, the protected BPE training, the
-// frozen vocabulary, and then the support weighted n-gram and value counting
-// over the canonical encoding of every entry.
-func Train(ctx context.Context, labels []string, opt TrainOptions) (*Model, error) {
-	if len(labels) == 0 {
+// canonical sorts the entries by label, sums the weights of a repeated label
+// and checks that every weight is usable. A zero weight is rejected rather
+// than treated as 1: it would silently become a label the model can generate
+// as if it had been observed.
+func canonical(entries []corpus.Entry) ([]corpus.Entry, error) {
+	if len(entries) == 0 {
 		return nil, ErrNoData
 	}
-	labels = slices.Clone(labels)
-	slices.Sort(labels)
-	labels = slices.Compact(labels)
+	out := slices.Clone(entries)
+	slices.SortFunc(out, func(a, b corpus.Entry) int { return strings.Compare(a.Label, b.Label) })
+	n := 0
+	var total uint64
+	for i, e := range out {
+		switch {
+		case e.Label == "":
+			return nil, errors.New("an entry has no label")
+		case e.Weight == 0:
+			return nil, fmt.Errorf("entry %q has a weight of zero", e.Label)
+		case e.Weight > corpus.MaxWeight:
+			return nil, fmt.Errorf("entry %q has a weight above the limit of %d", e.Label, uint64(corpus.MaxWeight))
+		}
+		if total > math.MaxUint64-e.Weight {
+			return nil, errors.New("the weights of the input sum beyond what a counter holds")
+		}
+		total += e.Weight
+		if i > 0 && out[n-1].Label == e.Label {
+			out[n-1].Weight += e.Weight
+			continue
+		}
+		out[n] = e
+		n++
+	}
+	return out[:n], nil
+}
+
+// Train builds a model from normalized entries.
+//
+// Each distinct label is one source unit, and a feature gets at most one vote
+// per unit, so a feature repeated inside one label does not count twice. An
+// entry's weight is what that one vote is worth, so a label the input counted
+// 10 000 times pulls the transition probabilities ten thousand times as hard
+// as one counted once.
+//
+// Weights move probabilities and nothing else. The numeric families, the BPE
+// merges and a context's own support all go on counts of distinct units, so no
+// single label, however frequent, can buy a sub-word, license a pattern or win
+// the model's full trust in a context it is the only evidence for.
+//
+// The entries are sorted and deduplicated here rather than being assumed so:
+// the same data in a different order has to give the same counters, byte for
+// byte, and that guarantee should not rest on what the caller remembered to
+// do. A repeated label has its weights summed.
+//
+// The steps are the numeric family analysis, the protected BPE training, the
+// frozen vocabulary, and then the weighted n-gram and value counting over the
+// canonical encoding of every entry.
+func Train(ctx context.Context, entries []corpus.Entry, opt TrainOptions) (*Model, error) {
+	entries, err := canonical(entries)
+	if err != nil {
+		return nil, err
+	}
+	labels := corpus.Labels(entries)
 	if opt.MaxContext < 0 || opt.MaxContext > MaxContextTokens {
 		return nil, fmt.Errorf("context %d is outside 0..%d", opt.MaxContext, MaxContextTokens)
 	}
@@ -95,7 +143,7 @@ func Train(ctx context.Context, labels []string, opt TrainOptions) (*Model, erro
 	}
 	tok := tokenizer.New(v, merges, fams)
 
-	cnt, err := count(ctx, tok, labels, opt.MaxContext)
+	cnt, err := count(ctx, tok, entries, opt.MaxContext)
 	if err != nil {
 		return nil, err
 	}
@@ -118,6 +166,7 @@ func Train(ctx context.Context, labels []string, opt TrainOptions) (*Model, erro
 			MinPairSupport:    opt.MinPairSupport,
 			MinPatternSupport: opt.MinPatternSupport,
 			MinContextSupport: opt.MinContextSupport,
+			WeightPolicy:      weightPolicy(entries),
 			Tau:               opt.Tau,
 			Alpha:             opt.Alpha,
 			Epsilon:           opt.Epsilon,
@@ -128,7 +177,8 @@ func Train(ctx context.Context, labels []string, opt TrainOptions) (*Model, erro
 	}
 	m.Contexts, m.Transitions, m.PatternValues = cnt.tables(opt.MinContextSupport)
 	m.Statistics = Statistics{
-		Entries:          len(labels),
+		Entries:          len(entries),
+		TotalWeight:      cnt.weight,
 		Tokens:           v.Len(),
 		StructuralTokens: tokenizer.NumFixed,
 		BaseLiterals:     len(base),
@@ -138,9 +188,9 @@ func Train(ctx context.Context, labels []string, opt TrainOptions) (*Model, erro
 		Contexts:         len(m.Contexts),
 		Transitions:      countTransitions(m.Transitions),
 		ValueSets:        len(m.PatternValues),
-		TokensPerEntry:   float64(cnt.tokens) / float64(len(labels)),
+		TokensPerEntry:   float64(cnt.tokens) / float64(len(entries)),
 	}
-	m.CorpusFingerprint = fingerprintCorpus(labels)
+	m.CorpusFingerprint = fingerprintCorpus(entries)
 	m.ConfigFingerprint = fingerprintConfig(m)
 
 	if err := m.Prepare(); err != nil {
@@ -168,11 +218,11 @@ func countTransitions(ts []Transition) int {
 	return n
 }
 
-// counter holds a feature's support and the last source unit that voted for
-// it, which is how a feature repeated inside one unit is counted once.
+// counter holds a feature's running total and the last source unit that added
+// to it, which is how a feature repeated inside one unit is counted once.
 type counter struct {
-	support uint64
-	last    int32
+	total uint64
+	last  int32
 }
 
 type counters struct {
@@ -180,10 +230,14 @@ type counters struct {
 	trans    map[string]counter
 	values   map[string]counter
 	tokens   int
+	weight   uint64
 }
 
-// count encodes every entry and counts the features it supports.
-func count(ctx context.Context, tok *tokenizer.Tokenizer, labels []string, k int) (*counters, error) {
+// count encodes every entry and counts the features it supports. A context
+// gains one per unit and a transition or value gains that unit's weight: the
+// two quantities answer different questions and only one of them is about how
+// often a name occurs.
+func count(ctx context.Context, tok *tokenizer.Tokenizer, entries []corpus.Entry, k int) (*counters, error) {
 	c := &counters{
 		contexts: make(map[string]counter),
 		trans:    make(map[string]counter),
@@ -191,17 +245,19 @@ func count(ctx context.Context, tok *tokenizer.Tokenizer, labels []string, k int
 	}
 	seq := make([]TokenID, 0, 72)
 	key := make([]byte, 0, 32)
-	for i, label := range labels {
+	for i, entry := range entries {
 		if i%4096 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
+		label := entry.Label
 		enc, err := tok.EncodeLabel(label)
 		if err != nil {
 			return nil, fmt.Errorf("encoding %q: %w", label, err)
 		}
 		c.tokens += len(enc.Tokens)
+		c.weight += entry.Weight
 
 		seq = append(seq[:0], tokenizer.IDBOS, tokenizer.IDLabelStart)
 		seq = append(seq, enc.Tokens...)
@@ -216,14 +272,14 @@ func count(ctx context.Context, tok *tokenizer.Tokenizer, labels []string, k int
 			for l := 0; l <= min(k, pos); l++ {
 				hist := seq[pos-l : pos]
 				key = appendHistKey(key[:0], hist)
-				vote(c.contexts, string(key), unit)
+				vote(c.contexts, string(key), unit, 1)
 				n := len(key)
 				key = binary.AppendUvarint(key, uint64(seq[pos]))
-				vote(c.trans, string(key), unit)
+				vote(c.trans, string(key), unit, entry.Weight)
 				if slotValue != "" {
 					key = append(key[:n], tok.Vocab().Token(seq[pos]).Width)
 					key = append(key, slotValue...)
-					vote(c.values, string(key), unit)
+					vote(c.values, string(key), unit, entry.Weight)
 				}
 			}
 		}
@@ -231,13 +287,16 @@ func count(ctx context.Context, tok *tokenizer.Tokenizer, labels []string, k int
 	return c, nil
 }
 
-func vote(m map[string]counter, key string, unit int32) {
+// vote adds by to a feature's total, once for the given unit. The weights are
+// bounded per entry and in total by canonical above, so the sum here cannot
+// wrap: a feature's total is at most the total weight of the input.
+func vote(m map[string]counter, key string, unit int32, by uint64) {
 	c := m[key]
 	if c.last == unit {
 		return
 	}
 	c.last = unit
-	c.support++
+	c.total += by
 	m[key] = c
 }
 
@@ -258,14 +317,14 @@ func (c *counters) tables(minSupport uint64) ([]Context, []Transition, []ValueSe
 
 	contexts := make([]Context, 0, len(histories))
 	for _, k := range histories {
-		contexts = append(contexts, Context{History: decoded[k], Support: c.contexts[k].support})
+		contexts = append(contexts, Context{History: decoded[k], Support: c.contexts[k].total})
 	}
 
 	byHistory := make(map[string][]Next, len(histories))
 	for k, v := range c.trans {
 		_, n := decodeHistKey(k)
 		next, _ := uvarintAt(k, n)
-		byHistory[k[:n]] = append(byHistory[k[:n]], Next{Token: TokenID(next), Support: v.support})
+		byHistory[k[:n]] = append(byHistory[k[:n]], Next{Token: TokenID(next), Weight: v.total})
 	}
 	transitions := make([]Transition, 0, len(byHistory))
 	for _, k := range histories {
@@ -285,7 +344,7 @@ func (c *counters) tables(minSupport uint64) ([]Context, []Transition, []ValueSe
 	for k, v := range c.values {
 		_, n := decodeHistKey(k)
 		width := k[n]
-		byValue[vkey{k[:n], width}] = append(byValue[vkey{k[:n], width}], Value{Value: k[n+1:], Support: v.support})
+		byValue[vkey{k[:n], width}] = append(byValue[vkey{k[:n], width}], Value{Value: k[n+1:], Weight: v.total})
 	}
 	sets := make([]ValueSet, 0, len(byValue))
 	for k, vals := range byValue {
@@ -364,14 +423,26 @@ func decodeHistKey(k string) ([]TokenID, int) {
 }
 
 // fingerprintCorpus identifies the normalized training data, so that two
-// models can be told apart by input as well as by configuration.
-func fingerprintCorpus(labels []string) string {
+// models can be told apart by input as well as by configuration. The weights
+// are part of the input: the same words counted differently are not the same
+// corpus and must not share a fingerprint.
+func fingerprintCorpus(entries []corpus.Entry) string {
 	h := sha256.New()
-	for _, l := range labels {
-		h.Write([]byte(l))
-		h.Write([]byte{'\n'})
+	for _, e := range entries {
+		fmt.Fprintf(h, "%d %s\n", e.Weight, e.Label)
 	}
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
+}
+
+// weightPolicy records how the input was weighted, so that a model says on its
+// face whether its probabilities came from counts or from a bare wordlist.
+func weightPolicy(entries []corpus.Entry) string {
+	for _, e := range entries {
+		if e.Weight != 1 {
+			return WeightPolicyCounts
+		}
+	}
+	return WeightPolicyUniform
 }
 
 // fingerprintConfig identifies the training configuration and the policies
@@ -379,11 +450,11 @@ func fingerprintCorpus(labels []string) string {
 // model identity.
 func fingerprintConfig(m *Model) string {
 	h := sha256.New()
-	fmt.Fprintf(h, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%g\n%g\n%g\n",
+	fmt.Fprintf(h, "%s\n%s\n%s\n%s\n%s\n%s\n%s\n%d\n%d\n%d\n%d\n%d\n%d\n%g\n%g\n%g\n%s\n",
 		m.Kind, m.SupportKind, m.RankSemantics, m.Profile, m.NumericPolicy,
 		m.Training.TokenizerKind, m.Training.VocabPolicy,
 		m.Training.MaxContextTokens, m.Training.NumericMaxWidth, m.Training.VocabSize,
 		m.Training.MinPairSupport, m.Training.MinPatternSupport, m.Training.MinContextSupport,
-		m.Training.Tau, m.Training.Alpha, m.Training.Epsilon)
+		m.Training.Tau, m.Training.Alpha, m.Training.Epsilon, m.Training.WeightPolicy)
 	return "sha256:" + hex.EncodeToString(h.Sum(nil))
 }

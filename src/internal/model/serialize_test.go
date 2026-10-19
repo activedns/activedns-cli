@@ -148,6 +148,24 @@ func TestReadRejectsBadModels(t *testing.T) {
 			want:   "format version",
 		},
 		{
+			// A file from another version also has fields this build does
+			// not know. The version has to be reported, not the first
+			// unknown field: "unknown field \"s\"" tells a reader nothing
+			// about what to do, and "train the model again" does.
+			name: "a version 1 file, with its old field names",
+			change: func(d map[string]any) {
+				d["format_version"] = 1
+				for _, t := range d["transitions"].([]any) {
+					for _, n := range t.(map[string]any)["n"].([]any) {
+						e := n.(map[string]any)
+						e["s"], e["w"] = e["w"], nil
+						delete(e, "w")
+					}
+				}
+			},
+			want: "format version 1 is not supported",
+		},
+		{
 			name:   "unknown model kind",
 			change: func(d map[string]any) { d["model_kind"] = "neural_something" },
 			want:   "model kind",
@@ -199,7 +217,7 @@ func TestReadRejectsBadModels(t *testing.T) {
 			name: "a transition to a token that does not exist",
 			change: func(d map[string]any) {
 				d["transitions"] = append(d["transitions"].([]any),
-					map[string]any{"h": []any{0}, "n": []any{map[string]any{"t": 999999, "s": 1}}})
+					map[string]any{"h": []any{0}, "n": []any{map[string]any{"t": 999999, "w": 1}}})
 			},
 			want: "outside the vocabulary",
 		},
@@ -207,7 +225,7 @@ func TestReadRejectsBadModels(t *testing.T) {
 			name: "a transition predicting <bos>",
 			change: func(d map[string]any) {
 				d["transitions"] = append(d["transitions"].([]any),
-					map[string]any{"h": []any{2}, "n": []any{map[string]any{"t": 0, "s": 1}}})
+					map[string]any{"h": []any{2}, "n": []any{map[string]any{"t": 0, "w": 1}}})
 			},
 			want: "<bos>",
 		},
@@ -215,17 +233,17 @@ func TestReadRejectsBadModels(t *testing.T) {
 			name: "a transition with no context support",
 			change: func(d map[string]any) {
 				d["transitions"] = append(d["transitions"].([]any),
-					map[string]any{"h": []any{3, 3, 3}, "n": []any{map[string]any{"t": 1, "s": 1}}})
+					map[string]any{"h": []any{3, 3, 3}, "n": []any{map[string]any{"t": 1, "w": 1}}})
 			},
 			want: "context support",
 		},
 		{
-			name: "zero support",
+			name: "zero weight",
 			change: func(d map[string]any) {
 				d["transitions"] = append(d["transitions"].([]any),
-					map[string]any{"h": []any{0}, "n": []any{map[string]any{"t": 1, "s": 0}}})
+					map[string]any{"h": []any{0}, "n": []any{map[string]any{"t": 1, "w": 0}}})
 			},
-			want: "support",
+			want: "zero weight",
 		},
 		{
 			name: "a context longer than the configured context",
@@ -261,7 +279,7 @@ func TestReadRejectsBadModels(t *testing.T) {
 			name: "a pattern value that is not its stated width",
 			change: func(d map[string]any) {
 				d["pattern_values"] = append(d["pattern_values"].([]any), map[string]any{
-					"h": []any{}, "w": 2, "v": []any{map[string]any{"v": "7", "s": 1}},
+					"h": []any{}, "w": 2, "v": []any{map[string]any{"v": "7", "w": 1}},
 				})
 			},
 			want: "digits",
@@ -270,7 +288,7 @@ func TestReadRejectsBadModels(t *testing.T) {
 			name: "a pattern value that is not decimal",
 			change: func(d map[string]any) {
 				d["pattern_values"] = append(d["pattern_values"].([]any), map[string]any{
-					"h": []any{}, "w": 2, "v": []any{map[string]any{"v": "0x", "s": 1}},
+					"h": []any{}, "w": 2, "v": []any{map[string]any{"v": "0x", "w": 1}},
 				})
 			},
 			want: "decimal",

@@ -1,6 +1,6 @@
 # MARKOV-REPORT.md — implementerings- og evalueringsrapport
 
-Dato: 2026-10-18
+Dato: 2026-10-18, oppdatert 2026-10-19 (kapittel 10)
 Branch: `markov-impl`
 Gjelder: [`PLAN-MARKOV.md`](PLAN-MARKOV.md) med overbygget [`PLAN-MARKOV-REV.md`](PLAN-MARKOV-REV.md)
 
@@ -22,6 +22,9 @@ på denne maskinen, ikke anslått.
 
 Fase 0–5 var oppdraget, og det er levert. Fase 6 og 7 er ikke begynt, og ingen del
 av dem er lagt inn som en stubbe som ser ferdig ut. Se kapittel 7.
+
+I tillegg er det lagt til vektet treningsinput (`<antall> <ord>`) etter at fase 0–5 var
+levert. Det er ikke en del av planen; se kapittel 10.
 
 ## 2. Kommandoer
 
@@ -272,8 +275,9 @@ Ingenting her er implementert, og ingenting av det er presentert som ferdig i
 4. **`model update`, modellmanifest og cache finnes ikke** (planens kapittel 20.2).
    Det er ingen `-model`-nedlasting og ingen `latest`-peker; `-chain` peker alltid på
    en lokal fil.
-5. **Ingen nytteverdimåling av pattern-laget**, se 6.1. Dette er det viktigste
-   evalueringshullet.
+5. **Ingen nytteverdimåling av pattern-laget**, se 6.1 og 10.3. Dette er det viktigste
+   evalueringshullet. `hostnames-counts.txt` har siffer og aktiverer laget (14
+   familier), men korpuset er syntetisk og for lite til å måle nytte.
 6. **Underscore-etiketter (`_tcp`) og IDNA/punycode er utenfor profilen.** De avvises i
    trening. En generert etikett som skulle begynne med `xn--` droppes og telles i
    `Invalid`-statistikken, fordi vilkårlig generert tekst ikke er gyldig IDNA.
@@ -362,3 +366,92 @@ Planens kapittel 22 og `PLAN-MARKOV-REV.md` kapittel R5, punkt for punkt.
 - [x] `make check` og `make e2e` er grønne.
 - [x] `man/activedns.1` og `README.md` dokumenterer de nye kommandoene.
 - [x] Automatisk subzone-deteksjon er tydelig merket som fase 6 og ikke presentert som ferdig.
+
+## 10. Vektet treningsinput — formatet `<antall> <ord>`
+
+Lagt til etter leveransen av fase 0–5, på forespørsel: treningsfilen kan nå ha et
+antall foran etiketten, og antallet skal påvirke sannsynlighetene for
+tilstandsoverganger.
+
+```text
+148302 www
+52140 mail
+www-01
+```
+
+En linje uten antall veier 1, og formene kan blandes. Modellformatet er derfor
+**versjon 2**; en versjon 1-fil avvises med en melding som sier hvilken versjon denne
+builden leser.
+
+### 10.1 Hvor vekten går inn — og hvor den bevisst ikke går inn
+
+Dette er den eneste designbeslutningen i denne endringen som er verdt å diskutere.
+
+| Størrelse | Vektet? | Hvorfor |
+| --- | --- | --- |
+| `Next.Weight` (overgangsteller) | **Ja** | Det er telleren i `P_ml(t\|h) = w(h,t)/C(h)`. Her *skal* et hyppig navn telle mer. |
+| `Value.Weight` (verdifordeling i et numerisk slot) | **Ja** | Samme begrunnelse. |
+| `Context.Support` (nevneren i `lambda(h) = D/(D+tau)`) | **Nei** | Teller *distinkte enheter*. En kontekst som bare finnes i én etikett er tynt belegg, og tallet 1 000 000 ved siden av den etiketten gjør ikke belegget tykkere. Vektet ville én hyppig etikett fått `lambda ≈ 1` og dermed modellens fulle tillit alene. |
+| BPE-merger (`-min-pair-support`) | **Nei** | Terskelen betyr «så mange distinkte ord». Vektet kunne én etikett kjøpt seg et delord. |
+| Numeriske familier (`-min-pattern-support`) | **Nei** | Samme: `supported_families_v1` krever belegg fra flere enheter, ikke fra flere observasjoner av den samme. |
+
+Kort sagt: **antall flytter sannsynligheter, ikke struktur.** Testen
+`TestWeightsDoNotMoveStructure` trener to modeller på samme ordsett, den ene med
+`www` satt til 100 000, og krever at merger, familier og alle kontekst-supports er
+identiske — og at modell-ID og korpusfingeravtrykk *ikke* er det.
+
+Med alle vekter lik 1 er `Weight` tallmessig identisk med den gamle `Support`, så
+uvektet trening gir samme sannsynligheter som før.
+
+### 10.2 Hva som faktisk er verifisert
+
+- `TestWeightsScaleTransitions`: korpus `{ab: 3, ac: 1}`, `tau=0`, `alpha=0` gir
+  `P(b|a) = 0.75` og `P(c|a) = 0.25` eksakt; samme ord uten antall gir 0.5/0.5.
+- `TestContextSupportCountsUnitsNotWeights`: `{ab: 1000, ac: 1}` gir kontekst-support
+  2 for `a`, mens overgangen `a→b` veier 1000.
+- `TestReadCounts`: 13 parsetilfeller, inkludert de to måtene å gjøre formatet feil på
+  som ser like ut på overflaten — `www 148302` (felt i omvendt rekkefølge) rapporteres
+  som `first field is not a count`, mens `5 www example` rapporteres som
+  `more than a count and a label`.
+- Gjentatte etiketter: antall summeres (`300 www` + `200 www` = 500), men en gjentatt
+  linje *uten* antall veier fortsatt 1. Det var en feil i første utkast — jeg lot bare
+  vektene summere, noe som i praksis gjorde en ordliste med duplikater til en vektet
+  fil uten at noen hadde bedt om det. `TestReadCounts` fanget det.
+- `TestCountsChangeTheRanking` (CLI): to modeller trent på samme ordsett, med og uten
+  antall, gir forskjellig rekkefølge, og den vektede starter på `www`.
+- Blandet fil og omvendt format rapporteres på stderr; `-strict` gjør dem til exit 1
+  uten at noen modellfil skrives.
+
+### 10.3 Demonstrasjon på `hostnames-counts.txt`
+
+Filen ligger i repoet, 240 etiketter. **Antallene i den er oppdiktet** — formet slik en
+reell frekvensfordeling ser ut (noen få tjenestenavn langt foran en lang hale), for at
+vektingen skal kunne kjøres og ses virke. Det står i filhodet også. Den sier ingenting
+om hva som faktisk er deployert noe sted.
+
+Samme 240 ord, med og uten antall, `generate -words -limit 8`:
+
+```text
+med antall:   www mail smtp ns1 ns2 api ftp web
+uten antall:  dev test api www ns web app s
+```
+
+Uten antall rangerer modellen etter hvor mange distinkte ord som deler en skrivemåte,
+og får `dev`/`test` først og en naken `s` på åttende plass. Med antall rangerer den
+etter hva inputen faktisk så.
+
+Denne filen har siffer, og det lukker en del av hullet i kapittel 6.1: familieanalysen
+finner nå 14 familier (`www{N2}`, `node{N2}`, `host{N3}`, `srv{N2}`, `ns{N1}`, …), så
+pattern-laget er i det minste aktivt på et korpus. Det er fortsatt **ikke** en
+nytteverdimåling: korpuset er syntetisk, 240 ord stort, og 38 utviklingsord er for få
+til å si noe. Punkt 5 i kapittel 7 står derfor uendret.
+
+Evalueringsharnessen leser nå antall (`eval.SplitEntries`), fordi en harness som
+stilltiende forkastet dem ville målt en annen modell enn den kommandoen trener.
+
+### 10.4 Hva et antall ikke er
+
+`markov-inspect` skriver `weight policy: line_counts_v1 (input counts scale the
+transition probabilities only)`, og README og man-siden sier det samme: et antall sier
+hvor vanlig navnet var **i inputfilen**. Det er ikke et mål på at navnet finnes, og det
+er ikke en sannsynlighet for at det resolver.

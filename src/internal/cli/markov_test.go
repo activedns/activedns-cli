@@ -329,3 +329,143 @@ func TestExistingCommandsUnchanged(t *testing.T) {
 		t.Errorf("query changed behaviour: exit %d, stderr %q", code, stderr)
 	}
 }
+
+// trainCounted trains on the counted fixture and returns the model path.
+func trainCounted(t *testing.T, extra ...string) string {
+	t.Helper()
+	forbidNetwork(t)
+	path := filepath.Join(t.TempDir(), "counted.mc")
+	args := append([]string{
+		"markov-train",
+		"-input", "testdata/counts.txt",
+		"-output", path,
+		"-context", "3", "-vocab-size", "128", "-numeric-max-width", "3",
+	}, extra...)
+	code, _, stderr := cli(t, args...)
+	if code != exitOK {
+		t.Fatalf("markov-train failed with %d: %s", code, stderr)
+	}
+	return path
+}
+
+// TestMarkovTrainCounts is the counted format end to end: what the command
+// says it read, what the model records, and the ranking the counts produce.
+func TestMarkovTrainCounts(t *testing.T) {
+	forbidNetwork(t)
+	path := filepath.Join(t.TempDir(), "counted.mc")
+	code, _, stderr := cli(t, "markov-train", "-input", "testdata/counts.txt",
+		"-output", path, "-vocab-size", "128")
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	// The counts in the fixture, summed.
+	if !strings.Contains(stderr, "every line carried a count, 40474 in total") {
+		t.Errorf("stderr does not report the counts it read:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "counts scale the transition probabilities") {
+		t.Errorf("stderr does not say what the counts do:\n%s", stderr)
+	}
+
+	code, stdout, _ := cli(t, "markov-inspect", "-chain", path)
+	if code != exitOK {
+		t.Fatalf("markov-inspect exit %d", code)
+	}
+	for _, want := range []string{
+		"line_counts_v1",
+		"input counts scale the transition probabilities only",
+		"20 with a count",
+		"total weight 40474",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("markov-inspect does not report %q:\n%s", want, stdout)
+		}
+	}
+}
+
+// TestCountsChangeTheRanking is the point of the format. The two models are
+// trained on the same word set, so a different order can only come from the
+// counts.
+func TestCountsChangeTheRanking(t *testing.T) {
+	counted := trainCounted(t)
+	plain := trainFixture(t)
+
+	top := func(chain string) []string {
+		t.Helper()
+		code, stdout, stderr := cli(t, "generate", "-chain", chain, "-words", "-offline", "-limit", "5", "-quiet")
+		if code != exitOK {
+			t.Fatalf("generate exit %d: %s", code, stderr)
+		}
+		return outLines(stdout)
+	}
+	withCounts, without := top(counted), top(plain)
+	if strings.Join(withCounts, ",") == strings.Join(without, ",") {
+		t.Fatalf("the counts changed nothing; both models start %v", withCounts)
+	}
+	// www is 14830 of the fixture's 40474 and leads the next label by better
+	// than three to two, so it comes first when the counts are read.
+	if withCounts[0] != "www" {
+		t.Errorf("the counted model starts with %q, want www, the most counted label", withCounts[0])
+	}
+}
+
+// TestMixedCountsAreReported checks that a file where only some lines carry a
+// count says so. It is accepted, because the format allows the mixture, but it
+// is usually a mistake and must not pass in silence.
+func TestMixedCountsAreReported(t *testing.T) {
+	forbidNetwork(t)
+	dir := t.TempDir()
+	input := filepath.Join(dir, "mixed.txt")
+	if err := os.WriteFile(input, []byte("500 www\napi\nftp\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := cli(t, "markov-train", "-input", input, "-output", filepath.Join(dir, "m.mc"))
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "1 line of 3 carried a count and the rest did not") {
+		t.Errorf("stderr does not report the mixture:\n%s", stderr)
+	}
+}
+
+// TestReversedCountIsReported checks the common typo: the count after the
+// label. The lines are skipped with a reason that names the mistake.
+func TestReversedCountIsReported(t *testing.T) {
+	forbidNetwork(t)
+	dir := t.TempDir()
+	input := filepath.Join(dir, "reversed.txt")
+	if err := os.WriteFile(input, []byte("www 500\nmail 9\napi\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, stderr := cli(t, "markov-train", "-input", input, "-output", filepath.Join(dir, "m.mc"))
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if !strings.Contains(stderr, "skipped 2 lines: first field is not a count") {
+		t.Errorf("stderr does not name the mistake:\n%s", stderr)
+	}
+	if !strings.Contains(stderr, "no counts in the input") {
+		t.Errorf("stderr does not say the model ended up unweighted:\n%s", stderr)
+	}
+}
+
+// TestStrictRejectsReversedCounts checks that -strict turns the same typo into
+// a failure with no model written.
+func TestStrictRejectsReversedCounts(t *testing.T) {
+	forbidNetwork(t)
+	dir := t.TempDir()
+	input := filepath.Join(dir, "reversed.txt")
+	if err := os.WriteFile(input, []byte("www 500\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "m.mc")
+	code, _, stderr := cli(t, "markov-train", "-input", input, "-output", out, "-strict")
+	if code != exitError {
+		t.Fatalf("exit %d, want %d: %s", code, exitError, stderr)
+	}
+	if !strings.Contains(stderr, "first field is not a count") {
+		t.Errorf("stderr does not name the mistake:\n%s", stderr)
+	}
+	if _, err := os.Stat(out); err == nil {
+		t.Error("a model was written although training failed")
+	}
+}

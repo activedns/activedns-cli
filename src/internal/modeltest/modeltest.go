@@ -31,14 +31,18 @@ type Spec struct {
 	MinCtx   uint64
 	Literals []string
 	Widths   []uint8
-	// Trans maps a history to its outgoing tokens and their support.
+	// Trans maps a history to its outgoing tokens and their weights.
 	Trans map[string]map[string]uint64
-	// Support overrides a history's own support, which is the denominator of
-	// the interpolation weight. It defaults to the sum of the outgoing
-	// support, which is only a convenience for hand written models.
+	// Support overrides a history's own support, the count of distinct units
+	// that is the denominator of the interpolation weight. It defaults to the
+	// sum of the outgoing weights, which is only a convenience for hand
+	// written models and is the same number when every unit weighs 1.
 	Support map[string]uint64
 	// Values maps "history|width" to the observed values of a numeric slot.
 	Values map[string]map[string]uint64
+	// WeightPolicy is what the model records about where its weights came
+	// from. It defaults to model.WeightPolicyUniform.
+	WeightPolicy string
 	// Merges are the ranked merges, needed only by a test that tokenizes
 	// text with the model rather than only generating from it.
 	Merges []tokenizer.Merge
@@ -96,6 +100,10 @@ func Build(t *testing.T, s Spec) *model.Model {
 		caps = append(caps, model.CapNumericPatterns)
 	}
 
+	policy := s.WeightPolicy
+	if policy == "" {
+		policy = model.WeightPolicyUniform
+	}
 	m := &model.Model{
 		FormatVersion: model.FormatVersion,
 		Kind:          model.KindHybrid,
@@ -114,6 +122,7 @@ func Build(t *testing.T, s Spec) *model.Model {
 			Tau:               s.Tau,
 			Alpha:             s.Alpha,
 			Epsilon:           s.Epsilon,
+			WeightPolicy:      policy,
 		},
 		Tokens:   v.Tokens(),
 		Merges:   s.Merges,
@@ -124,9 +133,9 @@ func Build(t *testing.T, s Spec) *model.Model {
 		next := make([]model.Next, 0, len(s.Trans[h]))
 		var total uint64
 		for _, name := range sortedKeys(s.Trans[h]) {
-			support := s.Trans[h][name]
-			next = append(next, model.Next{Token: id(name), Support: support})
-			total += support
+			weight := s.Trans[h][name]
+			next = append(next, model.Next{Token: id(name), Weight: weight})
+			total += weight
 		}
 		slices.SortFunc(next, func(a, b model.Next) int { return int(a.Token) - int(b.Token) })
 		support, ok := s.Support[h]
@@ -147,7 +156,7 @@ func Build(t *testing.T, s Spec) *model.Model {
 		}
 		values := make([]model.Value, 0, len(s.Values[key]))
 		for _, value := range sortedKeys(s.Values[key]) {
-			values = append(values, model.Value{Value: value, Support: s.Values[key][value]})
+			values = append(values, model.Value{Value: value, Weight: s.Values[key][value]})
 		}
 		m.PatternValues = append(m.PatternValues, model.ValueSet{
 			History: history(h), Width: uint8(width), Values: values,

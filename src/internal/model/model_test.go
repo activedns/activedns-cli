@@ -5,8 +5,10 @@ import (
 	"math"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/activedns/activedns-cli/internal/corpus"
 	"github.com/activedns/activedns-cli/internal/model"
 	"github.com/activedns/activedns-cli/internal/modeltest"
 	"github.com/activedns/activedns-cli/internal/tokenizer"
@@ -28,7 +30,7 @@ func train(t *testing.T, labels []string, opt model.TrainOptions) *model.Model {
 	if opt.SupportKind == "" {
 		opt.SupportKind = model.SupportUniqueEntry
 	}
-	m, err := model.Train(context.Background(), labels, opt)
+	m, err := model.Train(context.Background(), corpus.Unweighted(labels), opt)
 	if err != nil {
 		t.Fatalf("Train: %v", err)
 	}
@@ -400,7 +402,7 @@ func TestSupportIsPerEntry(t *testing.T) {
 		if len(tr.History) == 1 && tr.History[0] == a {
 			for _, n := range tr.Next {
 				if n.Token == a {
-					got = n.Support
+					got = n.Weight
 				}
 			}
 		}
@@ -419,7 +421,7 @@ func TestTrainRejectsBadOptions(t *testing.T) {
 		{MaxContext: model.MaxContextTokens + 1},
 		{NumericMaxWidth: tokenizer.MaxNumericWidth + 1},
 	} {
-		if _, err := model.Train(context.Background(), fixture, opt); err == nil {
+		if _, err := model.Train(context.Background(), corpus.Unweighted(fixture), opt); err == nil {
 			t.Errorf("Train accepted %+v", opt)
 		}
 	}
@@ -529,5 +531,219 @@ func TestNumericValuesKeepLeadingZeros(t *testing.T) {
 	}
 	if !found {
 		t.Error("the value 01 is missing: a leading zero was dropped")
+	}
+}
+
+func trainWeighted(t *testing.T, entries []corpus.Entry, opt model.TrainOptions) *model.Model {
+	t.Helper()
+	if opt.CorpusKind == "" {
+		opt.CorpusKind = "label_dictionary"
+	}
+	if opt.SupportKind == "" {
+		opt.SupportKind = model.SupportUniqueEntry
+	}
+	m, err := model.Train(context.Background(), entries, opt)
+	if err != nil {
+		t.Fatalf("Train: %v", err)
+	}
+	return m
+}
+
+// TestWeightsScaleTransitions is the arithmetic of the counted format, in the
+// smallest corpus that shows it. With tau at zero a present context has
+// interpolation weight exactly 1, so P(t|h) is the weight ratio and nothing
+// else, and the expected numbers are exact rather than approximate.
+func TestWeightsScaleTransitions(t *testing.T) {
+	opt := model.TrainOptions{MaxContext: 1, MinContextSupport: 1, Tau: 0, Alpha: 0}
+	m := trainWeighted(t, []corpus.Entry{{Label: "ab", Weight: 3}, {Label: "ac", Weight: 1}}, opt)
+
+	a, b, c := literal(t, m, "a"), literal(t, m, "b"), literal(t, m, "c")
+	p := m.FullDist([]model.TokenID{a})
+	if got, want := p[b], 0.75; math.Abs(got-want) > 1e-12 {
+		t.Errorf("P(b|a) = %v, want %v: ab was counted three times to ac's once", got, want)
+	}
+	if got, want := p[c], 0.25; math.Abs(got-want) > 1e-12 {
+		t.Errorf("P(c|a) = %v, want %v", got, want)
+	}
+
+	// The same words without counts split the mass evenly. The weights are
+	// the only difference between the two models.
+	even := trainWeighted(t, corpus.Unweighted([]string{"ab", "ac"}), opt)
+	q := even.FullDist([]model.TokenID{literal(t, even, "a")})
+	if got, want := q[literal(t, even, "b")], 0.5; math.Abs(got-want) > 1e-12 {
+		t.Errorf("unweighted P(b|a) = %v, want %v", got, want)
+	}
+}
+
+// TestContextSupportCountsUnitsNotWeights is the line between the two
+// quantities. A context's own support decides how far the model trusts it, and
+// one label is one piece of evidence however many times it was counted.
+func TestContextSupportCountsUnitsNotWeights(t *testing.T) {
+	opt := model.TrainOptions{MaxContext: 1, MinContextSupport: 1, Tau: 0, Alpha: 0}
+	m := trainWeighted(t, []corpus.Entry{{Label: "ab", Weight: 1000}, {Label: "ac", Weight: 1}}, opt)
+
+	a := literal(t, m, "a")
+	var support uint64
+	for _, c := range m.Contexts {
+		if len(c.History) == 1 && c.History[0] == a {
+			support = c.Support
+		}
+	}
+	if support != 2 {
+		t.Errorf("the context a has support %d, want 2: two labels contain it, and a count of 1000 is not more evidence", support)
+	}
+
+	// The transition weights do carry the counts, which is the other half of
+	// the same claim.
+	var weight uint64
+	for _, tr := range m.Transitions {
+		if len(tr.History) == 1 && tr.History[0] == a {
+			for _, n := range tr.Next {
+				if n.Token == literal(t, m, "b") {
+					weight = n.Weight
+				}
+			}
+		}
+	}
+	if weight != 1000 {
+		t.Errorf("the transition a to b weighs %d, want 1000", weight)
+	}
+}
+
+// TestWeightsDoNotMoveStructure checks that counts change probabilities and
+// nothing else. If a single frequent label could buy a sub-word or license a
+// numeric family, the structural thresholds would stop meaning what they say.
+func TestWeightsDoNotMoveStructure(t *testing.T) {
+	opt := defaults()
+	plain := train(t, fixture, opt)
+
+	skewed := corpus.Unweighted(fixture)
+	for i := range skewed {
+		if skewed[i].Label == "www" {
+			skewed[i].Weight = 100000
+		}
+	}
+	weighted := trainWeighted(t, skewed, opt)
+
+	if len(plain.Merges) != len(weighted.Merges) {
+		t.Fatalf("the weighted model learned %d merges, the plain one %d", len(weighted.Merges), len(plain.Merges))
+	}
+	for i := range plain.Merges {
+		if plain.Merges[i] != weighted.Merges[i] {
+			t.Errorf("merge %d differs: %v against %v", i, weighted.Merges[i], plain.Merges[i])
+		}
+	}
+	if len(plain.Families) != len(weighted.Families) {
+		t.Errorf("the weighted model found %d families, the plain one %d", len(weighted.Families), len(plain.Families))
+	}
+	for i := range plain.Families {
+		if plain.Families[i].String() != weighted.Families[i].String() {
+			t.Errorf("family %d differs: %s against %s", i, weighted.Families[i], plain.Families[i])
+		}
+	}
+	if len(plain.Contexts) != len(weighted.Contexts) {
+		t.Errorf("the weighted model has %d contexts, the plain one %d", len(weighted.Contexts), len(plain.Contexts))
+	}
+	for i := range plain.Contexts {
+		if plain.Contexts[i].Support != weighted.Contexts[i].Support {
+			t.Errorf("context %d has support %d against %d",
+				i, weighted.Contexts[i].Support, plain.Contexts[i].Support)
+		}
+	}
+	// And the thing that must differ: the identity, because the corpus is
+	// not the same corpus.
+	if plain.CorpusFingerprint == weighted.CorpusFingerprint {
+		t.Error("the same words with different counts share a corpus fingerprint")
+	}
+	if plain.ID == weighted.ID {
+		t.Error("the same words with different counts share a model id")
+	}
+}
+
+func TestWeightPolicyIsRecorded(t *testing.T) {
+	plain := train(t, fixture, defaults())
+	if got := plain.Training.WeightPolicy; got != model.WeightPolicyUniform {
+		t.Errorf("a wordlist gave the policy %q, want %q", got, model.WeightPolicyUniform)
+	}
+	if got := plain.Statistics.TotalWeight; got != uint64(len(fixture)) {
+		t.Errorf("total weight %d, want %d: one per label", got, len(fixture))
+	}
+
+	entries := corpus.Unweighted(fixture)
+	entries[0].Weight = 7
+	counted := trainWeighted(t, entries, defaults())
+	if got := counted.Training.WeightPolicy; got != model.WeightPolicyCounts {
+		t.Errorf("a counted corpus gave the policy %q, want %q", got, model.WeightPolicyCounts)
+	}
+	if got, want := counted.Statistics.TotalWeight, uint64(len(fixture)+6); got != want {
+		t.Errorf("total weight %d, want %d", got, want)
+	}
+	// The policy is part of the configuration, so it moves the identity on
+	// its own: a model cannot be unweighted and weighted at the same id.
+	if plain.ConfigFingerprint == counted.ConfigFingerprint {
+		t.Error("the weight policy is not in the configuration fingerprint")
+	}
+}
+
+func TestTrainChecksWeights(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []corpus.Entry
+		want    string
+	}{
+		{name: "no entries", entries: nil, want: "no valid training data"},
+		{name: "zero weight", entries: []corpus.Entry{{Label: "www", Weight: 0}}, want: "weight of zero"},
+		{name: "no label", entries: []corpus.Entry{{Label: "", Weight: 1}}, want: "no label"},
+		{
+			name:    "weight above the limit",
+			entries: []corpus.Entry{{Label: "www", Weight: corpus.MaxWeight + 1}},
+			want:    "above the limit",
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := model.Train(context.Background(), c.entries, defaults())
+			if err == nil {
+				t.Fatalf("Train accepted %v", c.entries)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Errorf("error %q does not mention %q", err, c.want)
+			}
+		})
+	}
+}
+
+// TestTrainSumsRepeatedEntries checks the one place a caller can hand Train
+// the same label twice: the weights add, and the result is the same model as
+// if the caller had added them.
+func TestTrainSumsRepeatedEntries(t *testing.T) {
+	opt := defaults()
+	twice := trainWeighted(t, []corpus.Entry{
+		{Label: "www", Weight: 2}, {Label: "api", Weight: 1}, {Label: "www", Weight: 3},
+	}, opt)
+	once := trainWeighted(t, []corpus.Entry{
+		{Label: "api", Weight: 1}, {Label: "www", Weight: 5},
+	}, opt)
+	if twice.ID != once.ID {
+		t.Error("www counted 2 and 3 is not the same model as www counted 5")
+	}
+	if twice.Statistics.Entries != 2 {
+		t.Errorf("Entries = %d, want 2", twice.Statistics.Entries)
+	}
+}
+
+// TestWeightedTrainIsOrderIndependent repeats the order independence check for
+// the counted format, where a reordering could also reorder a sum.
+func TestWeightedTrainIsOrderIndependent(t *testing.T) {
+	entries := corpus.Unweighted(fixture)
+	for i := range entries {
+		entries[i].Weight = uint64(7*i + 1)
+	}
+	forward := trainWeighted(t, entries, defaults())
+	reversed := slices.Clone(entries)
+	slices.Reverse(reversed)
+	backward := trainWeighted(t, reversed, defaults())
+	if forward.ID != backward.ID {
+		t.Error("the same counted corpus in another order gave another model id")
 	}
 }

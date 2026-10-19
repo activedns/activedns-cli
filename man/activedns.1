@@ -94,12 +94,42 @@ Train a local hostname model from a wordlist and write it to
 .BR \-output ,
 conventionally with a
 .B .mc
-suffix. The input is one DNS label per line, read from
+suffix. The input is read from
 .B \-input
 or from standard input for
 .BR \- .
-Identical labels count once: a repeated word in a file is not a second
-observation. Lines that are not a single label in the profile of
+A line is either a bare DNS label or a count and a label separated by
+whitespace:
+.IP
+.EX
+148302 www
+9014 mail
+www\-01
+.EE
+.IP
+The count is how often that label was observed, and it scales the label's
+contribution to the transition probabilities, so a name the input counted
+often is generated before one it counted rarely. A line without a count
+weighs 1, and the two forms may be mixed, which
+.B markov\-train
+reports on standard error because it is more often a mistake in the file than
+an intention. A label repeated with counts has them summed; a label repeated
+without one still weighs 1, since a repeated word in a plain wordlist is not a
+second observation.
+.IP
+A count moves probabilities and nothing else. The sub-word merges, the numeric
+families and a context's own support are all counts of distinct labels, so no
+single label, however frequent, can buy a sub-word, license a pattern or win
+the model's full trust in a context it is the only evidence for. The stored
+.B weight_policy
+says which of the two a model was trained on, and
+.B markov\-inspect
+prints it.
+.IP
+A count is not evidence that a name resolves. It says how common the name was
+in the input, which is a fact about the input.
+.IP
+Lines that are not a single label in the profile of
 .B a\-z,
 .B 0\-9
 and
@@ -402,6 +432,17 @@ Train a model from a wordlist and look at what it learned:
 activedns markov\-train \-input words.txt \-output words.mc
 activedns markov\-inspect \-chain words.mc
 activedns markov\-inspect \-chain words.mc \-text ftp\-prod\-04
+.EE
+.RE
+.PP
+Train from a list of counted hostnames, so that the common names are
+generated first:
+.PP
+.RS
+.EX
+printf '148302 www\\n52140 mail\\n19840 api\\n' > counts.txt
+activedns markov\-train \-input counts.txt \-output counts.mc
+activedns markov\-inspect \-chain counts.mc | grep '^weight policy'
 .EE
 .RE
 .PP

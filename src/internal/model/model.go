@@ -20,7 +20,12 @@ import (
 type TokenID = tokenizer.TokenID
 
 // FormatVersion is the model format this build writes and accepts.
-const FormatVersion = 1
+//
+// Version 2 replaced the support of a transition and of a pattern value with a
+// weight. The two are the same number on input without counts, but the field
+// means something wider now, so a version 1 file is rejected rather than read
+// as if its counts had been weights.
+const FormatVersion = 2
 
 // The fixed vocabulary of the format. A model naming anything else is
 // rejected at load instead of being used with a guessed meaning.
@@ -76,12 +81,32 @@ type Training struct {
 	Tau               float64 `json:"tau"`
 	Alpha             float64 `json:"alpha"`
 	Epsilon           float64 `json:"epsilon"`
+	WeightPolicy      string  `json:"weight_policy"`
 }
 
-// A Next is one outgoing token of a context with its support.
+// The weighting policies. They say where a transition's weight came from, so
+// that a model trained on a bare wordlist is never read as one that knows how
+// often a name occurs.
+const (
+	// WeightPolicyUniform is one vote per distinct label: the input carried
+	// no counts, or every count was 1.
+	WeightPolicyUniform = "uniform_v1"
+	// WeightPolicyCounts is one vote per distinct label, worth the count
+	// the input gave it.
+	WeightPolicyCounts = "line_counts_v1"
+)
+
+// A Next is one outgoing token of a context with its weight: the weights of
+// the source units that took it, summed, counting each unit once. On input
+// without counts every unit weighs 1 and the weight is the number of units.
+//
+// It is deliberately not the same quantity as Context.Support. A weight is the
+// numerator of the token distribution, where a frequent label should count for
+// more; the support below decides how far the model trusts a context at all,
+// where one label should not count for more however frequent it is.
 type Next struct {
-	Token   TokenID
-	Support uint64
+	Token  TokenID
+	Weight uint64
 }
 
 // A Transition is the outgoing tokens of one context, sorted by token ID.
@@ -93,15 +118,21 @@ type Transition struct {
 // A Context is the support of a context itself, which is how many distinct
 // source units it was seen in. It is the denominator of the interpolation
 // weight, never of the token distribution.
+//
+// It counts units and not their weights on purpose. A context seen in one
+// label is thin evidence about what follows it, and a count of a million
+// beside that label does not make it thicker; weighting this would let a
+// single frequent word win the model's full trust.
 type Context struct {
 	History []TokenID
 	Support uint64
 }
 
-// A Value is one concrete value of a numeric slot with its support.
+// A Value is one concrete value of a numeric slot with its weight, summed the
+// same way as a transition's.
 type Value struct {
-	Value   string
-	Support uint64
+	Value  string
+	Weight uint64
 }
 
 // A ValueSet is the observed values of a numeric slot after one context.
@@ -116,6 +147,8 @@ type ValueSet struct {
 // Statistics is descriptive counting about the training run.
 type Statistics struct {
 	Entries          int            `json:"entries"`
+	TotalWeight      uint64         `json:"total_weight"`
+	CountedLines     int            `json:"counted_lines"`
 	InputLines       int            `json:"input_lines"`
 	SkippedLines     int            `json:"skipped_lines"`
 	SkipReasons      map[string]int `json:"skipped_reasons,omitempty"`
@@ -249,16 +282,16 @@ func (m *Model) Prepare() error {
 			if n.Token == tokenizer.IDBOS {
 				return fmt.Errorf("transition %d: <bos> is never predicted", i)
 			}
-			if n.Support == 0 {
-				return fmt.Errorf("transition %d: zero support", i)
+			if n.Weight == 0 {
+				return fmt.Errorf("transition %d: zero weight", i)
 			}
 			if j > 0 && t.Next[j-1].Token >= n.Token {
 				return fmt.Errorf("transition %d: outgoing tokens are not sorted", i)
 			}
-			if e.total > math.MaxUint64-n.Support {
-				return fmt.Errorf("transition %d: support overflows", i)
+			if e.total > math.MaxUint64-n.Weight {
+				return fmt.Errorf("transition %d: weight overflows", i)
 			}
-			e.total += n.Support
+			e.total += n.Weight
 		}
 		key := HistKey(t.History)
 		if _, dup := m.trans[key]; dup {
@@ -292,16 +325,16 @@ func (m *Model) Prepare() error {
 					return fmt.Errorf("pattern values %d: value %q is not decimal", i, val.Value)
 				}
 			}
-			if val.Support == 0 {
-				return fmt.Errorf("pattern values %d: zero support", i)
+			if val.Weight == 0 {
+				return fmt.Errorf("pattern values %d: zero weight", i)
 			}
 			if j > 0 && s.Values[j-1].Value >= val.Value {
 				return fmt.Errorf("pattern values %d: values are not sorted", i)
 			}
-			if e.total > math.MaxUint64-val.Support {
-				return fmt.Errorf("pattern values %d: support overflows", i)
+			if e.total > math.MaxUint64-val.Weight {
+				return fmt.Errorf("pattern values %d: weight overflows", i)
 			}
-			e.total += val.Support
+			e.total += val.Weight
 		}
 		key := valueKey(s.History, s.Width)
 		if _, dup := m.values[key]; dup {
@@ -339,6 +372,9 @@ func (m *Model) validateHeader() error {
 	}
 	if m.NumericPolicy != NumericPolicySupportedFamilies {
 		return fmt.Errorf("unknown numeric policy %q", m.NumericPolicy)
+	}
+	if m.Training.WeightPolicy != WeightPolicyUniform && m.Training.WeightPolicy != WeightPolicyCounts {
+		return fmt.Errorf("unknown weight policy %q", m.Training.WeightPolicy)
 	}
 	if m.Training.TokenizerKind != TokenizerProtectedBPE {
 		return fmt.Errorf("unknown tokenizer kind %q", m.Training.TokenizerKind)
@@ -419,7 +455,7 @@ func (m *Model) buildBase() {
 	var denom float64
 	if e := m.trans[HistKey(nil)]; e != nil {
 		for _, n := range e.next {
-			m.base[n.Token] = float64(n.Support)
+			m.base[n.Token] = float64(n.Weight)
 		}
 		denom = float64(e.total)
 	}
@@ -498,7 +534,7 @@ func (m *Model) FullDist(hist []TokenID) []float64 {
 			p[i] *= 1 - lambda
 		}
 		for _, n := range e.next {
-			p[n.Token] += lambda * float64(n.Support) / float64(e.total)
+			p[n.Token] += lambda * float64(n.Weight) / float64(e.total)
 		}
 	}
 	return p
@@ -604,7 +640,7 @@ func (m *Model) Dist(hist []TokenID) *Dist {
 			raised[t] *= 1 - lambda
 		}
 		for _, n := range e.next {
-			raised[n.Token] += lambda * float64(n.Support) / float64(e.total)
+			raised[n.Token] += lambda * float64(n.Weight) / float64(e.total)
 		}
 	}
 
@@ -678,8 +714,8 @@ func (m *Model) ValueDist(hist []TokenID, w uint8) *ValueDist {
 		// Highest weight first, then by value ascending.
 		obs := slices.Clone(d.Observed)
 		slices.SortFunc(obs, func(a, b Value) int {
-			if a.Support != b.Support {
-				if a.Support > b.Support {
+			if a.Weight != b.Weight {
+				if a.Weight > b.Weight {
 					return -1
 				}
 				return 1
@@ -711,7 +747,7 @@ func (d *ValueDist) Len() int {
 
 // Q returns the weight of an observed value.
 func (d *ValueDist) Q(v Value) float64 {
-	q := (1 - d.eps) * float64(v.Support) / float64(d.total)
+	q := (1 - d.eps) * float64(v.Weight) / float64(d.total)
 	if d.eps > 0 {
 		q += d.eps / float64(d.space)
 	}

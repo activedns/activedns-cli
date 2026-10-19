@@ -27,7 +27,7 @@ need one.
 network. They train a local model from a wordlist and suggest hostname candidates from it. Nothing is resolved,
 nothing is scanned, and nothing is reported back.
 
-The whole flow, with any wordlist of one DNS label per line:
+The whole flow, with any wordlist of one DNS label per line, optionally preceded by a count:
 
 ```
 activedns markov-train -input words.txt -output words.mc
@@ -58,6 +58,62 @@ already have (they do not use up `-limit`):
 ```
 activedns generate -chain words.mc -words -offline -limit 1000
 ```
+
+### Counted input
+
+A training line is either a bare label or a count and a label. The count is how often that label was observed,
+and it scales the label's contribution to the transition probabilities, so the common names come out first:
+
+```
+148302 www
+52140 mail
+19840 api
+www-01
+```
+
+A line without a count weighs 1, and the two forms may be mixed — `markov-train` says so on stderr, because a
+file meant to carry counts that half carries them is usually a mistake. The reversed form `www 148302` is
+reported as `first field is not a count` rather than skipped as an unusable label. `hostnames-counts.txt` in this
+repository is a small example; its counts are invented, as its header says.
+
+Weights made the model format version 2, so a `.mc` file written before this needs training again — it is
+rejected with a message naming its version, not with a parse error.
+
+The difference is the whole point of the format. Both models below are trained on the same 240 labels, one with
+the counts and one with the counts stripped:
+
+```
+$ activedns markov-train -input hostnames-counts.txt -output counted.mc
+$ awk '!/^#/ && NF==2 {print $2} !/^#/ && NF==1 {print}' hostnames-counts.txt > plain.txt
+$ activedns markov-train -input plain.txt -output plain.mc
+$ activedns generate -chain counted.mc -words -offline -limit 8 -quiet
+www
+mail
+smtp
+ns1
+ns2
+api
+ftp
+web
+$ activedns generate -chain plain.mc -words -offline -limit 8 -quiet
+dev
+test
+api
+www
+ns
+web
+app
+s
+```
+
+Without counts the model ranks by how many distinct words share a spelling, which puts `dev` and `test` first
+and a bare `s` in the top eight. With counts it ranks by what the input actually saw.
+
+**A count changes probabilities and nothing else.** The sub-word merges, the numeric families and a context's own
+support are all counts of distinct labels, so no single label, however frequent, can buy a sub-word, license a
+pattern, or win the model's full trust in a context it is the only evidence for. `markov-inspect` prints the
+`weight policy` a model was trained under, and a count is still not evidence that a name resolves — it is a fact
+about the input file.
 
 ### How a candidate is built
 
