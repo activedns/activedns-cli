@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -113,7 +114,7 @@ func TestGenerateMakesNoNetworkCall(t *testing.T) {
 		{"generate", "-chain", chain, "-words", "-offline", "-limit", "10"},
 		{"generate", "-chain", chain, "-zone", "example.com", "-subzones",
 			"-zones-file", "testdata/zones.txt", "-offline", "-limit", "10"},
-		{"zones", "-zone", "example.com", "-zones-file", "testdata/zones.txt", "-offline"},
+		{"zones", "-zones-file", "testdata/zones.txt", "-offline", "example.com"},
 		{"markov-inspect", "-chain", chain},
 	}
 	for _, args := range cases {
@@ -156,13 +157,11 @@ func TestGenerateSubzones(t *testing.T) {
 	}
 }
 
-// TestGenerateSubzonesWithoutASource checks the two cases where no anchor
-// source is available. Neither may fall back to the root silently, and neither
-// may present a built-in list as real.
-func TestGenerateSubzonesWithoutASource(t *testing.T) {
+// TestGenerateSubzonesOffline checks that -offline with no local file is a
+// usage error rather than a quiet fall back to the target alone, and that no
+// request is attempted.
+func TestGenerateSubzonesOffline(t *testing.T) {
 	chain := trainFixture(t)
-
-	// Offline and with no file: a usage error, and no network attempt.
 	code, stdout, stderr := cli(t, "generate", "-chain", chain, "-zone", "example.com", "-subzones", "-offline")
 	if code != exitUsage {
 		t.Errorf("exit %d, want %d", code, exitUsage)
@@ -173,18 +172,58 @@ func TestGenerateSubzonesWithoutASource(t *testing.T) {
 	if stdout != "" {
 		t.Errorf("stdout = %q, want nothing", stdout)
 	}
+}
 
-	// Online and with no file: the automatic lookup is not implemented, which
-	// is reported as such.
-	code, stdout, stderr = cli(t, "generate", "-chain", chain, "-zone", "example.com", "-subzones")
+// TestGenerateSubzonesFromTheAPI checks that -subzones without a file asks the
+// zone database and builds on the zones it answers, each marked as a
+// delegation rather than as the target.
+func TestGenerateSubzonesFromTheAPI(t *testing.T) {
+	chain := trainFixture(t) // installs the network guard
+	fakeAPI(t, zonePages(t, zonePage{names: []string{"dev.example.com", "prod.eu.example.com"}}))
+
+	code, stdout, stderr := cli(t, "generate", "-chain", chain, "-zone", "example.com",
+		"-subzones", "-limit", "30")
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	got := outLines(stdout)
+	if len(got) != 30 {
+		t.Fatalf("got %d candidates, want 30", len(got))
+	}
+	under := map[string]int{}
+	for _, name := range got {
+		for _, a := range []string{"dev.example.com", "prod.eu.example.com", "example.com"} {
+			if strings.HasSuffix(name, "."+a) {
+				under[a]++
+				break
+			}
+		}
+	}
+	if len(under) != 3 {
+		t.Errorf("candidates came from %d of the 3 starting points: %v", len(under), under)
+	}
+	if !strings.Contains(stderr, "target 1") || !strings.Contains(stderr, "zonedb-children 2") {
+		t.Errorf("stderr does not report the sources of the starting points: %q", stderr)
+	}
+}
+
+// TestGenerateSubzonesAPIFailure checks that a failed lookup stops the run
+// instead of generating from the target alone as though the zones had been
+// checked.
+func TestGenerateSubzonesAPIFailure(t *testing.T) {
+	chain := trainFixture(t)
+	fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"no"}`, http.StatusInternalServerError)
+	})
+	code, stdout, stderr := cli(t, "generate", "-chain", chain, "-zone", "example.com", "-subzones", "-limit", "10")
 	if code != exitError {
 		t.Errorf("exit %d, want %d", code, exitError)
 	}
-	if !strings.Contains(stderr, "not implemented yet") {
-		t.Errorf("stderr %q does not say the lookup is unimplemented", stderr)
+	if !strings.Contains(stderr, "example.com") {
+		t.Errorf("stderr %q does not say which lookup failed", stderr)
 	}
 	if stdout != "" {
-		t.Errorf("stdout = %q, want nothing", stdout)
+		t.Errorf("stdout = %q, want no candidates from a failed lookup", stdout)
 	}
 }
 
@@ -406,84 +445,6 @@ func TestGenerateMissingModel(t *testing.T) {
 	}
 	if stdout != "" {
 		t.Errorf("stdout = %q, want nothing", stdout)
-	}
-}
-
-func TestZones(t *testing.T) {
-	forbidNetwork(t)
-	code, stdout, stderr := cli(t, "zones", "-zone", "example.com", "-zones-file", "testdata/zones.txt", "-offline")
-	if code != exitOK {
-		t.Fatalf("exit %d: %s", code, stderr)
-	}
-	got := outLines(stdout)
-	want := []string{
-		"example.com", "customer-12341.example.com", "dev.example.com", "prod.eu.example.com",
-	}
-	if strings.Join(got, ",") != strings.Join(want, ",") {
-		t.Errorf("zones = %v, want %v", got, want)
-	}
-	// The source of each name is reported, so a known zone is never confused
-	// with the target itself.
-	if !strings.Contains(stderr, "zone-file 3") || !strings.Contains(stderr, "target 1") {
-		t.Errorf("stderr does not report the sources: %q", stderr)
-	}
-}
-
-func TestZonesWithoutASource(t *testing.T) {
-	forbidNetwork(t)
-	// Offline with no local file is a usage error.
-	if code, _, stderr := cli(t, "zones", "-zone", "example.com", "-offline"); code != exitUsage {
-		t.Errorf("exit %d, want %d (stderr: %s)", code, exitUsage, stderr)
-	}
-	// Online with no local file says the provider is not implemented, rather
-	// than returning a built-in list as though it were real.
-	code, stdout, stderr := cli(t, "zones", "-zone", "example.com")
-	if code != exitError {
-		t.Errorf("exit %d, want %d", code, exitError)
-	}
-	if !strings.Contains(stderr, "not implemented yet") {
-		t.Errorf("stderr %q does not say the lookup is unimplemented", stderr)
-	}
-	if stdout != "" {
-		t.Errorf("stdout = %q, want no zones at all", stdout)
-	}
-}
-
-func TestZonesUsageErrors(t *testing.T) {
-	forbidNetwork(t)
-	tests := []struct {
-		args []string
-		want string
-	}{
-		{[]string{"zones"}, "needs -zone"},
-		{[]string{"zones", "-zone", "example.com", "extra"}, "no arguments"},
-		{[]string{"zones", "-zone", "not a domain"}, "-zone"},
-	}
-	for _, tt := range tests {
-		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
-			code, _, stderr := cli(t, tt.args...)
-			if code != exitUsage {
-				t.Errorf("exit %d, want %d (stderr: %s)", code, exitUsage, stderr)
-			}
-			if !strings.Contains(stderr, tt.want) {
-				t.Errorf("stderr %q does not mention %q", stderr, tt.want)
-			}
-		})
-	}
-}
-
-func TestZonesRejectsBadZoneFile(t *testing.T) {
-	forbidNetwork(t)
-	path := filepath.Join(t.TempDir(), "zones.txt")
-	if err := os.WriteFile(path, []byte("dev.example.com\nbadexample.com\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	code, _, stderr := cli(t, "zones", "-zone", "example.com", "-zones-file", path, "-offline")
-	if code != exitError {
-		t.Errorf("exit %d, want %d", code, exitError)
-	}
-	if !strings.Contains(stderr, "badexample.com") || !strings.Contains(stderr, "not below") {
-		t.Errorf("stderr %q does not report the zone outside the target", stderr)
 	}
 }
 

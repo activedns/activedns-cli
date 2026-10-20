@@ -26,10 +26,13 @@ const (
 	SourceTarget = "target"
 	// SourceZoneFile is a local file of known zones.
 	SourceZoneFile = "zone-file"
-	// SourceZoneDBChildren is a zone's delegations from the ZoneDB. Phase 6.
+	// SourceZoneDBChildren is a zone's delegations from the ActiveDNS zone
+	// database, read by a [ChildrenProvider].
 	SourceZoneDBChildren = "zonedb-children"
 	// SourceObservedWildcard is a subname seen in passive DNS, which is not
-	// the same as a delegated zone. Phase 6.
+	// the same as a delegated zone. No provider reads these: a name under a
+	// domain is what 'activedns query *.example.com' answers, and calling
+	// one a zone here would blur the two.
 	SourceObservedWildcard = "observed-wildcard"
 )
 
@@ -39,9 +42,10 @@ type Anchor struct {
 	Source string
 }
 
-// A Provider lists the known descendant zones of a root. A paginated source
-// may later need an iterator instead; an implementation must not hide
-// pagination by returning only the first page.
+// A Provider lists the known descendant zones of a root. An implementation
+// must not hide pagination by returning only the first page: a
+// [ChildrenProvider] pages to its own cap and says in its stats that it
+// stopped there.
 type Provider interface {
 	Descendants(ctx context.Context, root string) ([]Anchor, error)
 }

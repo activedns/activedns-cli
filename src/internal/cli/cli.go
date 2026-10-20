@@ -23,7 +23,7 @@ Commands:
   markov-train    train a local hostname model from a wordlist
   generate        stream ranked hostname candidates from a model
   markov-inspect  show what a trained model contains
-  zones           list the known descendant zones of a domain
+  zones <domain>  list the zones a domain delegates
   version         print the version
 
 Environment:
@@ -31,9 +31,10 @@ Environment:
 
 Run 'activedns <command> -h' for the options of a command.
 
-markov-train, markov-inspect and generate work entirely offline. A model score
-ranks how the model would generate a name; it is not a probability that the
-host exists.
+markov-train and markov-inspect never reach the network, and neither does
+generate unless -subzones asks for the zones a domain delegates. -offline
+forbids every call. A model score ranks how the model would generate a name;
+it is not a probability that the host exists.
 
 Powered by https://activedns.net/
 `

@@ -125,6 +125,54 @@ func TestE2EJSON(t *testing.T) {
 	}
 }
 
+// TestE2EZones checks the zone lookup against the live zone database: every
+// name it prints is a zone below the domain asked about, and the domain itself
+// is not among them.
+func TestE2EZones(t *testing.T) {
+	ls := lines(t, "zones", "gov.it")
+	for _, line := range ls {
+		if line == "gov.it" {
+			t.Error("the domain asked about was listed as one of its own children")
+		}
+		if !strings.HasSuffix(line, ".gov.it") {
+			t.Errorf("zone %q is not below gov.it", line)
+		}
+		if strings.ContainsAny(line, " \t") {
+			t.Errorf("zone %q: stdout carries something besides the name", line)
+		}
+	}
+	// A delegation has a first and a last sighting.
+	for _, line := range lines(t, "zones", "-json", "-limit", "5", "gov.it") {
+		var row struct {
+			Zone     string    `json:"zone"`
+			LastSeen time.Time `json:"last_seen"`
+			Source   string    `json:"source"`
+		}
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			t.Fatalf("line %q: %v", line, err)
+		}
+		if row.Zone == "" || row.LastSeen.IsZero() || row.Source != "zonedb-children" {
+			t.Errorf("line %q: incomplete record %+v", line, row)
+		}
+	}
+}
+
+// TestE2EZonesPaging checks that more than one page is fetched, on a zone with
+// more children than a page holds, and that -limit is what stops it.
+func TestE2EZonesPaging(t *testing.T) {
+	ls := lines(t, "zones", "-limit", "150", "it")
+	if len(ls) != 150 {
+		t.Errorf("got %d zones, want 150 from two pages", len(ls))
+	}
+	seen := make(map[string]bool, len(ls))
+	for _, line := range ls {
+		if seen[line] {
+			t.Errorf("zone %q was printed twice", line)
+		}
+		seen[line] = true
+	}
+}
+
 // The public token may not make these queries: the API's refusal must reach
 // the user as an error, not as an empty result.
 func TestE2ERefused(t *testing.T) {

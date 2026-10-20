@@ -32,8 +32,9 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	}
 	chain := fs.String("chain", "", "model file to generate from")
 	zone := fs.String("zone", "", "target domain, for example example.com")
-	subzones := fs.Bool("subzones", false, "also use known descendant zones as starting points")
-	zonesFile := fs.String("zones-file", "", "local file of known zones, one per line")
+	subzones := fs.Bool("subzones", false, "also use the zones the domain delegates as starting points")
+	zonesFile := fs.String("zones-file", "", "local file of known zones, one per line, instead of asking the API")
+	maxZones := fs.Int("max-zones", anchors.DefaultMaxZones, "with -subzones, most zones to take as starting points; each 100 is one request")
 	offline := fs.Bool("offline", false, "forbid every network call")
 	limit := fs.Int("limit", generate.DefaultLimit, "most unique candidates to print in total, across all starting points")
 	output := fs.String("output", "", "write to this file instead of standard output")
@@ -85,7 +86,7 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		if err != nil {
 			return usageError{fmt.Sprintf("-zone %v", err)}
 		}
-		provider, err := zoneProvider(*subzones, *zonesFile, *offline)
+		provider, err := zoneProvider(*subzones, *zonesFile, *offline, *maxZones)
 		if err != nil {
 			return err
 		}
@@ -203,6 +204,11 @@ func reportGenerate(stderr io.Writer, stats generate.Stats, list []anchors.Ancho
 	}
 	fmt.Fprintf(stderr, "generate: %s from %s (%s expanded, %d held at most)\n",
 		plural(stats.Emitted, "candidate"), where, plural(stats.Expanded, "state"), stats.MaxFrontier)
+	if len(list) > 1 {
+		// Which starting points came from where: the target itself is not a
+		// delegation, and a delegation is not a name seen in DNS.
+		fmt.Fprintf(stderr, "generate: starting points by source: %s\n", sourceSummary(list))
+	}
 	if stats.Exhausted {
 		fmt.Fprintf(stderr, "generate: the search space was exhausted before the limit of %d\n", opt.Limit)
 	}
@@ -220,9 +226,13 @@ func reportGenerate(stderr io.Writer, stats generate.Stats, list []anchors.Ancho
 }
 
 // zoneProvider picks the anchor source. Without -subzones the target is the
-// only starting point. The automatic ZoneDB and wildcard sources are phase 6
-// work and are reported as missing rather than faked with a built-in list.
-func zoneProvider(subzones bool, zonesFile string, offline bool) (anchors.Provider, error) {
+// only starting point. With it, a local file is used when one is given and the
+// zone database is asked otherwise, which needs the network.
+//
+// The zones are delegations, not every name seen below the domain: the latter
+// is what 'activedns query *.example.com' answers, and -exclude takes that
+// list if you want those names left out.
+func zoneProvider(subzones bool, zonesFile string, offline bool, maxZones int) (anchors.Provider, error) {
 	if !subzones {
 		if zonesFile != "" {
 			return nil, usageError{"-zones-file only applies with -subzones"}
@@ -235,7 +245,11 @@ func zoneProvider(subzones bool, zonesFile string, offline bool) (anchors.Provid
 	if offline {
 		return nil, usageError{"-subzones without -zones-file would need the network, and -offline forbids it"}
 	}
-	return nil, errors.New("automatic subzone lookup is not implemented yet; pass -subzones -zones-file <file> with a local list of known zones")
+	client, err := newClient()
+	if err != nil {
+		return nil, err
+	}
+	return &anchors.ChildrenProvider{Client: client, Max: maxZones}, nil
 }
 
 // readExclude reads known full names, normalized the same way a candidate is,
@@ -264,54 +278,6 @@ func readExclude(path string) (map[string]struct{}, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	return out, nil
-}
-
-// runZones lists the known descendant zones of a domain. It does not claim to
-// return every zone that exists.
-func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) error {
-	fs := flag.NewFlagSet("zones", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	fs.Usage = func() {
-		fmt.Fprintln(stderr, "Usage: activedns zones -zone <domain> [-zones-file <file>] [-offline]")
-		fs.PrintDefaults()
-	}
-	zone := fs.String("zone", "", "domain whose known descendant zones to list")
-	zonesFile := fs.String("zones-file", "", "local file of known zones, one per line")
-	offline := fs.Bool("offline", false, "forbid every network call")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() != 0 {
-		fs.Usage()
-		return usageError{"zones takes no arguments, only options; the domain is -zone"}
-	}
-	if *zone == "" {
-		return usageError{"zones needs -zone"}
-	}
-	root, err := hostname.NormalizeName(*zone)
-	if err != nil {
-		return usageError{fmt.Sprintf("-zone %v", err)}
-	}
-	provider, err := zoneProvider(true, *zonesFile, *offline)
-	if err != nil {
-		return err
-	}
-	list, err := anchors.Collect(ctx, root, provider)
-	if err != nil {
-		return err
-	}
-	bw := bufio.NewWriter(stdout)
-	for _, a := range list {
-		if _, err := fmt.Fprintln(bw, a.Name); err != nil {
-			return err
-		}
-	}
-	if err := bw.Flush(); err != nil {
-		return err
-	}
-	fmt.Fprintf(stderr, "zones: %s, including %s itself; sources: %s\n",
-		plural(len(list), "name"), root, sourceSummary(list))
-	return nil
 }
 
 func sourceSummary(list []anchors.Anchor) string {

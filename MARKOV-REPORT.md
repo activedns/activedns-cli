@@ -17,14 +17,20 @@ på denne maskinen, ikke anslått.
 | 3 — lagret modellformat, late pattern-cursors, ressursgrenser | Ferdig |
 | 4 — filbasert anchor-provider, global kø, `zones` | Ferdig |
 | 5 — evaluering, dokumentasjon, grønne tester, README-demo | Ferdig |
-| 6 — automatisk `-subzones` mot ZoneDB/wildcard | **Ikke implementert** |
+| 6 — automatisk `-subzones` mot ZoneDB/wildcard | **Delvis**: delegerte barnesoner er implementert, observerte undernavn ikke |
 | 7 — hierarkisk trening | **Ikke implementert** |
 
-Fase 0–5 var oppdraget, og det er levert. Fase 6 og 7 er ikke begynt, og ingen del
-av dem er lagt inn som en stubbe som ser ferdig ut. Se kapittel 7.
+Fase 0–5 var oppdraget, og det er levert. Fase 7 er ikke begynt, og ingen del av den
+er lagt inn som en stubbe som ser ferdig ut. Se kapittel 7.
 
-I tillegg er det lagt til vektet treningsinput (`<antall> <ord>`) etter at fase 0–5 var
-levert. Det er ikke en del av planen; se kapittel 10.
+To ting er lagt til etter at fase 0–5 var levert, på forespørsel:
+
+- vektet treningsinput (`<antall> <ord>`), kapittel 10;
+- halve fase 6 — `-subzones` henter nå delegerte barnesoner selv, via sonestøtten i
+  `activedns-go v0.3.0`, og `zones <domene>` er blitt et oppslag mot sonebasen.
+  Kapittel 11. Den andre anchor-kilden i R4.1, observerte undernavn fra
+  wildcardsøket, er fortsatt ikke implementert — og det er et bevisst valg, ikke en
+  mangel: observerte navn er `query '*.example.com'`, ikke soner.
 
 ## 2. Kommandoer
 
@@ -35,7 +41,7 @@ av `query`/`combined`. `query`, `combined`, `version` og `help` er uendret.
 activedns markov-train   -input <wordlist> -output <model.mc> [opsjoner]
 activedns generate       -chain <model.mc> -zone <domene> [opsjoner]
 activedns markov-inspect -chain <model.mc> [-text <label>]
-activedns zones          -zone <domene> [-zones-file <fil>] [-offline]
+activedns zones          [opsjoner] <domene>
 ```
 
 Offline-demoen, kjørbar ord for ord fra README:
@@ -48,13 +54,14 @@ activedns generate -chain words.mc -zone example.com -offline -limit 10000
 activedns generate -chain words.mc -words -offline -limit 1000
 
 printf 'dev.example.com\nprod.eu.example.com\ncustomer-12341.example.com\n' > zones.txt
-activedns zones -zone example.com -zones-file zones.txt -offline
+activedns zones -zones-file zones.txt -offline example.com
 activedns generate -chain words.mc -zone example.com \
   -subzones -zones-file zones.txt -offline -limit 10000 -output candidates.txt
 ```
 
 Hele README-flyten er kjørt gjennom på en tom katalog med bare `words.txt` til stede,
-og alle kommandoene gjør det de står oppført som.
+og alle kommandoene gjør det de står oppført som. `zones` tar nå domenet som argument
+og spør sonebasen når ingen lokal fil er gitt; se kapittel 11.
 
 ## 3. Pakker
 
@@ -64,10 +71,10 @@ src/internal/corpus/     treningsinput; sømmen en senere DNS-eksport kobles på
 src/internal/tokenizer/  typede tokens, numeriske pattern-familier, beskyttet BPE
 src/internal/model/      modelltyper, sannsynligheter, trening, serialisering
 src/internal/generate/   uniform-cost-søket
-src/internal/anchors/    startpunkter: måldomenet og dets kjente soner
+src/internal/anchors/    startpunkter: måldomenet, en lokal sonefil og sonebasens delegeringer
 src/internal/eval/       offline evalueringsharness og ablasjoner
 src/internal/modeltest/  håndskrevne modeller for tester
-src/internal/cli/        markov.go, generate.go, pipe.go + tester og testdata/
+src/internal/cli/        markov.go, generate.go, zones.go, pipe.go + tester og testdata/
 ```
 
 Planens `internal/pattern/` er slått sammen inn i `tokenizer/`: familieanalysen er en
@@ -257,16 +264,16 @@ ord, ikke familie-splitt mot variantutfylling, siden korpuset ikke har familier.
 Ingenting her er implementert, og ingenting av det er presentert som ferdig i
 `--help`, man-siden eller README.
 
-1. **Automatisk `-subzones` finnes ikke.** `-subzones` krever `-zones-file`.
-   Uten fil og med `-offline` er det en usage-feil (exit 2); uten fil og uten
-   `-offline` er det en vanlig feil (exit 1) som sier at oppslaget ikke er
-   implementert. Ingen hardkodede soner returneres som suksess. Kontrakten for
-   adapteren står i `PLAN-MARKOV-REV.md` kapittel R4
-   (`/api/public/zones?by=children` og wildcardsøket), og `anchors.Provider` er
-   grensesnittet den skal implementere. `anchors.SourceZoneDBChildren` og
-   `SourceObservedWildcard` er definert som konstanter, men ingen provider setter dem.
-2. **`activedns-go v0.2.0` har ingen sone-metoder.** Fase 6 krever en SDK-utvidelse
-   eller et internt HTTP-kall. Ingen av dem er gjort.
+1. **Observerte undernavn er ikke en anchor-kilde.** Den andre kilden i R4.1 —
+   navn sett i passiv DNS under domenet — er ikke implementert.
+   `anchors.SourceObservedWildcard` er fortsatt bare en konstant som ingen provider
+   setter. Grunnen er begrepsskillet i planens kapittel 2: et observert navn er ikke
+   en delegert sone, og det spørsmålet har allerede en kommando
+   (`query '*.example.com'`). Den dagen det blir en anchor-kilde, må den merkes med
+   sin egen `Source` og ikke blandes inn i `zonedb-children`.
+2. **Hvor dypt oppslaget ser.** `by=children` gir sonene et domene delegerer
+   direkte. En sone to nivåer ned er barn av sin egen forelder, og kommer ikke med.
+   Det er ikke rekursivt, og `zones`/`-subzones` later ikke som noe annet.
 3. **Hierarkisk generering er av.** En ordbokmodell får ikke `multi_label`-capability,
    og `generate` feiler med en forklarende melding hvis noe ber om mer enn én ny
    etikett. Søket og `max_depth` er skrevet for flere nivåer (etikettene settes sammen
@@ -365,7 +372,10 @@ Planens kapittel 22 og `PLAN-MARKOV-REV.md` kapittel R5, punkt for punkt.
 - [x] De nye kommandoene er flate og wiret inn i `cli.go`-switchen.
 - [x] `make check` og `make e2e` er grønne.
 - [x] `man/activedns.1` og `README.md` dokumenterer de nye kommandoene.
-- [x] Automatisk subzone-deteksjon er tydelig merket som fase 6 og ikke presentert som ferdig.
+- [x] Automatisk subzone-oppslag hentes fra sonebasen, ikke fra en hardkodet liste,
+      og hver anchor bærer kilden sin (`target` / `zone-file` / `zonedb-children`).
+- [x] Et kort svar fra sonebasen skiller mellom tomt resultat, lokal `-limit`,
+      tokenets pagineringsgrense og nettverksfeil.
 
 ## 10. Vektet treningsinput — formatet `<antall> <ord>`
 
@@ -455,3 +465,86 @@ stilltiende forkastet dem ville målt en annen modell enn den kommandoen trener.
 transition probabilities only)`, og README og man-siden sier det samme: et antall sier
 hvor vanlig navnet var **i inputfilen**. Det er ikke et mål på at navnet finnes, og det
 er ikke en sannsynlighet for at det resolver.
+
+## 11. Sonestøtte — `zones <domene>` og automatisk `-subzones`
+
+Lagt til etter leveransen av fase 0–5, på forespørsel. `activedns-go v0.3.0` har
+sonemetoder, og det var nettopp det fase 6 manglet (kapittel 7, punkt 2 i den gamle
+listen). Oppgraderingen er rent additiv: `client.go`-dokumentasjonen og `version.go`
+er det eneste som er endret i v0.2.0-filene, og `Query`, `QueryCombined`, `Next`,
+`Page` og `Record` er uendret.
+
+### 11.1 Arbeidsdelingen mellom `zones` og `query`
+
+```
+activedns zones gov.it            de 20 sonene gov.it delegerer
+activedns query '*.agid.gov.it'   navne- og adresseoppføringene under én av dem
+```
+
+Dette er planens begrepsskille (kapittel 2) gjort til to kommandoer: en delegert sone
+og et navn sett under domenet er ikke det samme. `zones` leser
+`/api/v2/zones?by=children`, som er NS-delegeringene; `query` er passiv DNS.
+
+Ett funn fra kjøringen mot det levende API-et, som er verdt å kjenne: **`query
+'*.gov.it'` virker ikke.** API-et svarer `400: wildcard must be under a registrable
+domain`, og det samme gjelder `*.it` og `*.co.uk`. `gov.it` er et offentlig suffiks.
+For et offentlig suffiks er `zones` derfor det spørsmålet som har et svar, og
+oppskriften er `zones gov.it` først og `query '*.<barnesone>'` etterpå. Dette er en
+regel på API-siden; CLI-et har ingen kode som påvirker den.
+
+Et beslektet funn i samme kjøring: et wildcardsøk svarer med oppføringene til navnene
+under domenet, og en slik oppføring kan peke på et navn **utenfor** domenet —
+`query '*.agid.gov.it'` ga blant annet `…eu-south-1.elb.amazonaws.com`. Det er
+API-ets oppførsel, ikke en filtrering CLI-et gjør eller lar være å gjøre.
+
+### 11.2 `anchors.ChildrenProvider`
+
+Provideren implementerer den samme `anchors.Provider` som filprovideren, slik R4.3
+krever, og R4.2-kravene er oppfylt slik:
+
+| Krav (R4.2 / planens 20.1) | Hvordan |
+| --- | --- |
+| paginering | `Zones` + `NextZones` til `Max` soner, listen slutter, eller tokenet nekter |
+| gjentatt cursor | `NextCursor <= forrige` gir feil, ikke en evig løkke |
+| domenegrense | `hostname.IsDescendant` på etikettgrense, ikke `strings.HasSuffix` |
+| dedup | normalisert navn i et `seen`-sett, på tvers av sider |
+| maks antall anchors | `Max`, standard 100 = én forespørsel; `Stats.Truncated` sier at taket stoppet |
+| eksplisitt trunkeringsstatus | `ChildrenStats`: `Known`, `KnownCapped`, `Pages`, `Truncated`, `TokenLimited`, `OffRoot` |
+| tomt ≠ nettverksfeil ≠ ufullstendig | tomt svar er 0 soner, 403 på en **senere** side gir sonene så langt + `TokenLimited`, 403 på **første** side og alle andre feil er en feil |
+| `-offline` slår ut før kallet | `-offline` uten `-zones-file` er en usage-feil (exit 2); testen feiler ved ethvert nettverksforsøk |
+| ingen ny obligatorisk token | den innebygde public-tokenet holder; `gov.it` og `it` ble hentet uten `ACTIVEDNS_TOKEN` |
+
+`Children` beholder API-ets rekkefølge (sist sett først), som er det `zones` skriver.
+`Descendants` sorterer på navn, slik filprovideren gjør, fordi generatoren skal
+produsere i samme rekkefølge to ganger på samme soneliste. Datagrunnlaget kan
+naturligvis endre seg mellom kjøringer — det er en nettverkskilde, og determinismen
+gjelder gitt samme svar.
+
+### 11.3 Hva som er verifisert
+
+`src/internal/anchors/children_test.go` kjører provideren mot en falsk `ZoneLister`,
+uten server: paginering over to sider med riktig cursor, sortert `Descendants`,
+taket (`Max` og standardverdien), etikettgrensen (`badexample.com`,
+`example.com.evil.net` og roten selv forkastes og telles), dedup på tvers av sider,
+fastlåst cursor, 403 på senere side mot nettverksfeil, 403 på første side, manglende
+klient og avbrutt kontekst.
+
+`src/internal/cli/zones_test.go` kjører hele kommandoen mot en `httptest`-server:
+standardutdata, `-json` med datoene, paginering med rapportert `-limit`-stopp,
+tokengrense, tomt svar, API-feil (som ikke skal rapporteres som «ingen soner»),
+lokal fil, usage-feil og en soneliste utenfor domenet. `generate -subzones` har to nye
+tester: at den bygger på sonene API-et svarer med og merker kildene, og at et mislykket
+oppslag stopper kjøringen istedenfor å generere fra målet alene som om sonene var
+sjekket.
+
+Mot det levende API-et (`go test -tags e2e -run E2EZones`) er to tester grønne: hver
+linje fra `zones gov.it` ligger under `gov.it` og domenet selv er ikke med, `-json`
+gir fullstendige oppføringer, og `zones -limit 150 it` henter to sider uten
+duplikater. Hele `make check` er grønn.
+
+### 11.4 Hva som ikke er koblet opp
+
+`v0.3.0` har også `Client.Zone` (sonen et navn ligger i: NS-sett, SOA, DS, DNSKEY,
+med antall soner som deler hver verdi) og `Client.Nameservers` (navnetjenerne på en
+adresse). Ingen av dem har en kommando i CLI-et. Det var ikke det som ble bedt om, og
+de står ubrukt heller enn halvveis eksponert.

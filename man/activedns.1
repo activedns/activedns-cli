@@ -36,10 +36,8 @@ activedns \- query the ActiveDNS passive DNS database
 .IR label ]
 .br
 .B activedns zones
-.B \-zone
+.RI [ options ]
 .I domain
-.RB [ \-zones\-file
-.IR file ]
 .br
 .B activedns version
 .br
@@ -62,9 +60,19 @@ to use a token of your own.
 .B generate
 and
 .B markov\-inspect
-are a separate, entirely offline part of the program: they train a local
-model from a wordlist and suggest hostname candidates from it. They send no
-DNS query, make no API request and report nothing anywhere.
+are a separate part of the program: they train a local model from a wordlist
+and suggest hostname candidates from it. They send no DNS query and report
+nothing anywhere.
+.B markov\-train
+and
+.B markov\-inspect
+make no API request either, and neither does
+.B generate
+unless
+.B \-subzones
+asks for the zones a domain delegates;
+.B \-offline
+forbids every call.
 .SH COMMANDS
 .TP
 .BI query " query"
@@ -174,14 +182,38 @@ it also shows how one label is tokenized, the value of each numeric slot, and
 the cost of that canonical encoding. It does not need the wordlist the model
 was trained on.
 .TP
+.BI zones " domain"
+List the zones
+.I domain
+delegates, one name per line on standard output, the most recently seen
+first. The domain itself is not one of its own children, and the list is what
+the zone database knows rather than every zone that exists.
+.IP
+A delegated zone and a name seen below the domain are different things.
+.B agid.gov.it
+is a zone of its own, while
+.B www.agid.gov.it
+is a name in it, and names are what
+.B query
+answers:
+.B activedns zones gov.it
+and then
+.BR "activedns query '*.agid.gov.it'" .
+A wildcard search has to be under a registrable domain, so the API refuses
+.BR *.gov.it ,
+.B *.it
+and
+.BR *.co.uk ;
+for a public suffix,
 .B zones
-List the known descendant zones of
-.BR \-zone ,
-the domain itself first. It does not claim to list every zone that exists.
-This version reads them from
-.BR \-zones\-file ;
-without one it reports that no zone source is configured rather than
-returning a built-in list.
+is the question that has an answer.
+.IP
+Standard error says when the answer is short and why: the local
+.B \-limit
+stopped it, the token would not page deeper, or nothing is known. An empty
+answer and a truncated one never read alike. With
+.B \-zones\-file
+the names are read from a local file instead and no request is made.
 .TP
 .B version
 Print the version of the program and of the activedns-go library.
@@ -304,16 +336,19 @@ or
 .BR \-subzones .
 .TP
 .B \-subzones
-Also use the known descendant zones of
+Also use the zones
 .B \-zone
-as starting points, with the target itself always among them. A known zone is
-a condition, not something the model has to guess, so a long or unusual zone
-name costs a candidate nothing.
+delegates as starting points, with the target itself always among them. A
+known zone is a condition, not something the model has to guess, so a long or
+unusual zone name costs a candidate nothing.
 .IP
-This version needs
-.BR \-zones\-file .
-Looking the zones up automatically is later work, and asking for it without a
-file reports that rather than inventing zones.
+The zones are looked up with the zone database, which is the one network call
+this part of the program makes.
+.B \-zones\-file
+reads them from a local file instead, and standard error reports how many
+starting points came from which source, so a delegation is never counted as
+the target itself. A zone the database does not know of is not a zone the
+model invents.
 .TP
 .BI \-zones\-file " file"
 A local file of known zones, one name per line, with blank lines and
@@ -324,6 +359,12 @@ compared at a label boundary:
 .B badexample.com
 is not below
 .BR example.com .
+.TP
+.BI \-max\-zones " n"
+With
+.BR \-subzones ,
+the most zones to take as starting points (default 100). Each 100 zones is
+one request.
 .TP
 .B \-offline
 Forbid every network call. Training, inspection and generation from a local
@@ -376,6 +417,31 @@ on reaching it.
 .TP
 .B \-quiet
 Leave out the summary on standard error.
+.SH ZONES OPTIONS
+.TP
+.BI \-limit " n"
+The most zones to print (default 100). Each 100 zones is one request, and
+standard error says when this limit, rather than the end of the list, is what
+stopped it.
+.TP
+.B \-json
+Print one JSON record per zone:
+.BR zone ,
+.BR first_seen ,
+.B last_seen
+and the
+.B source
+the name came from.
+.TP
+.BI \-zones\-file " file"
+Read the zones from a local file, in the format described under
+.BR "GENERATE OPTIONS" ,
+instead of asking the API. No request is made, and the dates are not known.
+.TP
+.B \-offline
+Forbid every network call. It needs
+.BR \-zones\-file ,
+since the lookup itself is a request.
 .SH ENVIRONMENT
 .TP
 .B ACTIVEDNS_TOKEN
@@ -425,6 +491,15 @@ activedns query \-json example.com
 .EE
 .RE
 .PP
+The zones a domain delegates, and then the names under one of them:
+.PP
+.RS
+.EX
+activedns zones gov.it
+activedns query \(aq*.agid.gov.it\(aq
+.EE
+.RE
+.PP
 Train a model from a wordlist and look at what it learned:
 .PP
 .RS
@@ -455,10 +530,20 @@ activedns generate \-chain words.mc \-zone example.com \-offline \e
 .EE
 .RE
 .PP
-Candidates under the domain and its known zones, to a file:
+Candidates under the domain and every zone it delegates, to a file:
 .PP
 .RS
 .EX
+activedns generate \-chain words.mc \-zone example.com \e
+    \-subzones \-limit 10000 \-output candidates.txt
+.EE
+.RE
+.PP
+The same from a local list of zones, with no request at all:
+.PP
+.RS
+.EX
+activedns zones \-zones\-file zones.txt \-offline example.com
 activedns generate \-chain words.mc \-zone example.com \e
     \-subzones \-zones\-file zones.txt \-offline \e
     \-limit 10000 \-output candidates.txt

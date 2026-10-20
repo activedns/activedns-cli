@@ -9,6 +9,7 @@ activedns query -limit 500 '*.example.com'
 activedns query -json 192.0.2.0/24                        # JSON, one record per line
 activedns query -format domain,ip -sep ';' example.com    # choose fields and separator
 activedns combined -domain '*.example.com' -asn 64496     # needs your own ACTIVEDNS_TOKEN
+activedns zones gov.it                                    # the zones a domain delegates
 activedns version
 ```
 
@@ -21,11 +22,39 @@ The CLI has its own public token built in, so it works without an account. Its l
 rate are shared by everyone using it. Set `ACTIVEDNS_TOKEN` to use a token of your own instead; combined searches
 need one.
 
+## Zones
+
+`zones` lists the zones a domain delegates, as the ActiveDNS zone database knows them. One name per line and
+nothing else on stdout, the most recently seen first:
+
+```
+activedns zones gov.it
+activedns zones -json -limit 500 example.com      # with the dates each delegation was seen
+```
+
+A delegated zone and a name seen below a domain are different things, and they have different commands.
+`agid.gov.it` is a zone of its own; `www.agid.gov.it` is a name in it, and names are what `query` answers:
+
+```
+activedns zones gov.it            # the 20 zones gov.it delegates
+activedns query '*.agid.gov.it'   # the hostname and address records under one of them
+```
+
+A wildcard has to be under a registrable domain, so the API refuses `*.gov.it`, `*.it` and `*.co.uk` — for a
+public suffix, `zones` is the question that has an answer. Note also that a wildcard search matches the records
+of the names under the domain, and a record can point at a name outside it, such as a load balancer the zone
+uses.
+
+The list is what the database knows, which is not every zone that exists. `-limit` (100 by default, and one
+request per 100 zones) can cut it short, and stderr says so when it does — as it does when the token will not
+page deeper. An empty answer and a short one never read alike.
+
 ## Hostname candidates, offline
 
-`markov-train`, `generate` and `markov-inspect` are a separate part of the program that never touches the
-network. They train a local model from a wordlist and suggest hostname candidates from it. Nothing is resolved,
-nothing is scanned, and nothing is reported back.
+`markov-train`, `generate` and `markov-inspect` train a local model from a wordlist and suggest hostname
+candidates from it. Nothing is resolved, nothing is scanned, and nothing is reported back. `markov-train` and
+`markov-inspect` never reach the network at all, and neither does `generate` unless `-subzones` asks for the
+zones a domain delegates; `-offline` forbids every call.
 
 The whole flow, with any wordlist of one DNS label per line, optionally preceded by a count:
 
@@ -42,15 +71,26 @@ else on stdout — so it pipes straight into a resolver:
 activedns generate -chain words.mc -zone example.com -offline -limit 10000 | dnsx -silent -rl 100
 ```
 
-With a local file of known zones, each of them becomes a starting point as well, and the target itself is always
-among them. `-limit` counts unique candidates in total across all of them, not per zone:
+With `-subzones`, every zone the domain delegates becomes a starting point as well, and the target itself is
+always among them. `-limit` counts unique candidates in total across all of them, not per zone, and
+`-max-zones` caps the starting points:
+
+```
+activedns generate -chain words.mc -zone example.com -subzones -limit 10000
+```
+
+That asks the zone database for the zones, the one network call this part of the program makes. A local file of
+known zones replaces it, and then nothing is sent at all:
 
 ```
 printf 'dev.example.com\nprod.eu.example.com\ncustomer-12341.example.com\n' > zones.txt
-activedns zones -zone example.com -zones-file zones.txt -offline
+activedns zones -zones-file zones.txt -offline example.com
 activedns generate -chain words.mc -zone example.com \
   -subzones -zones-file zones.txt -offline -limit 10000 -output candidates.txt
 ```
+
+Either way stderr reports how many starting points came from where, so a delegation is never mistaken for the
+target itself.
 
 `-words` gives the labels on their own, with no domain suffix, and `-exclude known.txt` leaves out names you
 already have (they do not use up `-limit`):
@@ -165,8 +205,10 @@ organizations, which zones exist, or how names are spread through the DNS hierar
 labels has learned no hierarchy at all, and says so: `markov-inspect` reports its `corpus kind` and the unit its
 support counts, and a dictionary model does not claim the `multi_label` capability.
 
-Looking up a domain's zones automatically, rather than from `-zones-file`, is not implemented. Asking for it
-says so instead of returning a built-in list.
+`-subzones` now looks the zones up for itself, through the zone support in activedns-go 0.3.0. What it gets are
+delegations known to the database, not every branch of the name space worth trying: names that exist without a
+delegation of their own are a passive DNS question (`query '*.example.com'`), and no anchor source presents
+those as zones.
 
 ### Tuning, and one measured result
 
