@@ -66,8 +66,8 @@ func recordPages(t *testing.T, perPage ...int) http.HandlerFunc {
 	}
 }
 
-// took matches the time at the end of a status line, in any of its units.
-var took = regexp.MustCompile(`(<1 ms|\d+ ms|\d+\.\d s|\d+m\d\ds)\)\n$`)
+// endsWithTime matches the time at the end of a status line, in any of its units.
+var endsWithTime = regexp.MustCompile(`(<1 ms|\d+ ms|\d+\.\d s|\d+m\d\ds)\)\n$`)
 
 func TestQueryHeader(t *testing.T) {
 	forbidNetwork(t)
@@ -84,7 +84,7 @@ func TestQueryHeader(t *testing.T) {
 	if !strings.HasPrefix(stderr, want) {
 		t.Errorf("stderr = %q, want it to start %q", stderr, want)
 	}
-	if !took.MatchString(stderr) {
+	if !endsWithTime.MatchString(stderr) {
 		t.Errorf("stderr = %q, want it to end with a time", stderr)
 	}
 	if strings.Count(stderr, "\n") != 1 {

@@ -76,7 +76,19 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	defer closeInput()
 
-	entries, stats, err := corpus.ReadEntries(ctx, r, *strict, *maxLine)
+	// Training says plenty about what it did when it is over; what it lacks
+	// on a terminal is a sign of life while it works. So the phases below
+	// show a live line and leave nothing behind: with standard error
+	// anywhere but a terminal, or under -q, the output is the same as ever.
+	prog := startProgress(stdout, stderr, *quiet, "")
+
+	counted := &countingReader{r: r}
+	inputBytes := inputSize(*input)
+	ph := prog.phase(fmt.Sprintf("reading %s", *input), func() progress {
+		return progress{n: int(counted.n.Load()), total: int(inputBytes), bytes: true}
+	})
+	entries, stats, err := corpus.ReadEntries(ctx, counted, *strict, *maxLine)
+	ph.end()
 	if err != nil {
 		return err
 	}
@@ -101,6 +113,9 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 		return fmt.Errorf("%s: %w", *input, model.ErrNoData)
 	}
 
+	// Training reports nothing as it goes, so the line is a spinner and the
+	// time: it says the command is working, and nothing it cannot know.
+	ph = prog.phase(fmt.Sprintf("training on %s", plural(len(entries), "label")), nil)
 	m, err := model.Train(ctx, entries, model.TrainOptions{
 		CorpusKind:        string(corpus.KindLabelDictionary),
 		SupportKind:       model.SupportUniqueEntry,
@@ -114,6 +129,7 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 		Alpha:             *alpha,
 		Epsilon:           *epsilon,
 	})
+	ph.end()
 	if err != nil {
 		return err
 	}
@@ -134,7 +150,10 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	fmt.Fprintf(stderr, "markov-train: %d pattern families, %d contexts, %d transitions, %d value sets, %.2f tokens per entry\n",
 		st.Families, st.Contexts, st.Transitions, st.ValueSets, st.TokensPerEntry)
 
-	if err := model.WriteFile(*output, m); err != nil {
+	ph = prog.phase(fmt.Sprintf("writing %s", *output), nil)
+	err = model.WriteFile(*output, m)
+	ph.end()
+	if err != nil {
 		return err
 	}
 	size := int64(-1)
@@ -286,6 +305,20 @@ func weightDescription(policy string) string {
 func sortedReasons(m map[string]int) []string {
 	s := corpus.Stats{Reasons: m}
 	return s.ReasonsSorted()
+}
+
+// inputSize is how many bytes the input holds, for the progress meter, and 0
+// when that cannot be known: standard input, or anything that is not a plain
+// file. A meter needs a total; a spinner does not.
+func inputSize(path string) int64 {
+	if path == "-" {
+		return 0
+	}
+	fi, err := os.Stat(path)
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0
+	}
+	return fi.Size()
 }
 
 // openInput opens a path, or standard input for "-".

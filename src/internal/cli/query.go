@@ -37,9 +37,14 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return err
 	}
-	h := startHeader(stderr, out.quiet, "querying %s", fs.Arg(0))
+	h := startHeader(stdout, stderr, out.quiet, "querying %s", fs.Arg(0))
+	// Until the first page arrives there is nothing to count, and the line
+	// says only that the wait is on the API. It ends before any record is
+	// printed: the printing draws its own frames.
+	ph := h.waiting()
 	page, err := client.Query(ctx, fs.Arg(0), pageSize(out.limit)...)
-	n, pages, err := out.print(ctx, client, page, err, stdout)
+	ph.end()
+	n, pages, err := out.print(ctx, client, page, err, stdout, h)
 	h.end(n, "record", pages, err)
 	return err
 }
@@ -75,9 +80,11 @@ func runCombined(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if err != nil {
 		return err
 	}
-	h := startHeader(stderr, out.quiet, "querying %s", describeCombined(q))
+	h := startHeader(stdout, stderr, out.quiet, "querying %s", describeCombined(q))
+	ph := h.waiting()
 	page, err := client.QueryCombined(ctx, q, pageSize(out.limit)...)
-	n, pages, err := out.print(ctx, client, page, err, stdout)
+	ph.end()
+	n, pages, err := out.print(ctx, client, page, err, stdout, h)
 	h.end(n, "record", pages, err)
 	return err
 }

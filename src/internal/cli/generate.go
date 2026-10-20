@@ -95,7 +95,7 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		if err != nil {
 			return err
 		}
-		anchorList, err = collectAnchors(ctx, stderr, *quiet, root, provider)
+		anchorList, err = collectAnchors(ctx, stdout, stderr, *quiet, root, provider)
 		if err != nil {
 			return err
 		}
@@ -118,7 +118,16 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		defer file.abort()
 		out = file
 	}
-	bw := bufio.NewWriterSize(out, 1<<16)
+	// The candidates are the summary's business, so the live line here is
+	// drawn and erased and nothing is left behind.
+	what := "relative labels"
+	if !*words {
+		what = *zone
+	}
+	prog := startProgress(out, stderr, *quiet, "generating names for %s", what)
+	defer prog.erase()
+
+	bw := bufio.NewWriterSize(prog.guard(out), 1<<16)
 	enc := json.NewEncoder(bw)
 
 	n := 0
@@ -136,8 +145,16 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		} else if _, err := fmt.Fprintln(bw, c.Hostname); err != nil {
 			return err
 		}
+		// A frame is drawn on a flush and only there. Buffered candidates can
+		// be pushed out in the middle of a name when the buffer fills, so the
+		// cursor is at the start of a line just after a flush and nowhere
+		// else; on a terminal shared with the names, that is the difference
+		// between one tidy line at the bottom and a bar drawn through a name.
 		if n++; n%flushEvery == 0 {
-			return bw.Flush()
+			if err := bw.Flush(); err != nil {
+				return err
+			}
+			prog.step(progress{n: n, noun: "candidate", total: *limit})
 		}
 		return nil
 	}
@@ -165,6 +182,7 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			return err
 		}
 	}
+	prog.erase()
 	reportGenerate(stderr, stats, anchorList, opt)
 	return nil
 }
@@ -173,13 +191,15 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 // zones have to be fetched. That request is the only one this part of the
 // program makes, so it is the part worth seeing; reading a local file is
 // reported by the summary alone.
-func collectAnchors(ctx context.Context, stderr io.Writer, quiet bool, root string, p anchors.Provider) ([]anchors.Anchor, error) {
+func collectAnchors(ctx context.Context, stdout, stderr io.Writer, quiet bool, root string, p anchors.Provider) ([]anchors.Anchor, error) {
 	cp, remote := p.(*anchors.ChildrenProvider)
 	if !remote {
 		return anchors.Collect(ctx, root, p)
 	}
-	h := startHeader(stderr, quiet, "the zones %s delegates", root)
+	h := startHeader(stdout, stderr, quiet, "the zones %s delegates", root)
+	ph := zoneWalk(h, cp)
 	list, err := anchors.Collect(ctx, root, p)
+	ph.end()
 	if err != nil {
 		h.end(0, "zone", 0, err)
 		return nil, err

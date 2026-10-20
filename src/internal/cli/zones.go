@@ -59,7 +59,7 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	)
 	switch {
 	case *zonesFile != "":
-		h = startLocalHeader(stderr, *quiet, "the zones under %s in %s", root, *zonesFile)
+		h = startLocalHeader(stdout, stderr, *quiet, "the zones under %s in %s", root, *zonesFile)
 		list, err := anchors.FileProvider{Path: *zonesFile}.Descendants(ctx, root)
 		if err != nil {
 			h.end(0, "zone", 0, err)
@@ -78,9 +78,11 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		if err != nil {
 			return err
 		}
-		h = startHeader(stderr, *quiet, "the zones %s delegates", root)
+		h = startHeader(stdout, stderr, *quiet, "the zones %s delegates", root)
 		p := &anchors.ChildrenProvider{Client: client, Max: *limit}
+		ph := zoneWalk(h, p)
 		children, err := p.Children(ctx, root)
+		ph.end()
 		if err != nil {
 			h.end(0, "zone", 0, err)
 			return err
@@ -97,7 +99,7 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		}
 	}
 
-	bw := bufio.NewWriter(stdout)
+	bw := bufio.NewWriter(h.guard(stdout))
 	enc := json.NewEncoder(bw)
 	for _, r := range rows {
 		if *asJSON {
@@ -115,6 +117,22 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	}
 	reportZones(stderr, root, len(rows), *limit, stats)
 	return nil
+}
+
+// zoneWalk puts a live line on a walk of the zone list: a spinner until the
+// first page arrives and a meter after it. The walk is one call, so what it
+// reports goes into a snapshot and the phase's ticker does the drawing. With
+// no line to draw, which is -q and everything that is not a terminal, the
+// provider is left without a callback.
+func zoneWalk(h *header, p *anchors.ChildrenProvider) *phase {
+	if h == nil || h.live == nil {
+		return nil
+	}
+	var snap snapshot
+	p.Progress = func(taken, total int, approx bool, pages int) {
+		snap.set(progress{n: taken, noun: "zone", total: total, approx: approx, pages: pages})
+	}
+	return h.phase(h.doing, snap.get)
 }
 
 type zoneRow struct {

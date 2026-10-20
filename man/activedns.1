@@ -472,6 +472,35 @@ the result is the same with or without it, which is why a pipe never needs
 writes its report to standard output and no status at all, so
 .B \-q
 is accepted there and has nothing to do.
+.SS Progress on a terminal
+When standard error is a terminal, the wait is shown on one line that is
+redrawn in place and erased when the work is over:
+.PP
+.RS
+.EX
+querying *.google.com  [████████░░░░] 61%  613/1000 records  7 pages  1.6 s
+⠹ the zones it delegates  2.1 s
+.EE
+.RE
+.PP
+There is a meter when the end is known, which is the records a query will
+print, the candidates up to
+.BR \-limit ,
+or the bytes of a wordlist, and a spinner when it is not. Nothing is drawn in
+the first 250 ms, so a command that finishes quickly draws nothing at all.
+.PP
+It is the same status, drawn differently: standard output never sees it, and
+the summary line that replaces it says the same thing. There is no live line
+under
+.BR \-q ,
+when standard error is a pipe or a file, or when
+.B TERM
+is unset or
+.BR dumb ;
+a logged or scripted run therefore gets the plain one-line summary and no
+escape sequences. When the records go to the same terminal, the line is erased
+before each record is written, so it stays the bottom line and the records are
+exactly what a pipe would get.
 .SH ENVIRONMENT
 .TP
 .B ACTIVEDNS_TOKEN

@@ -35,10 +35,30 @@ The count is what was printed, the pages only when there was more than one, and 
 A command that fails says `failed after 142 ms` instead of a count, so the error that follows is not read as
 part of the answer. The site is named when it was asked; work done here says `# ActiveDNS:` alone.
 
-The line is written when the command finishes, in one piece, so it never gets cut in half by the records — which
-means that with both streams on a terminal it appears after them. `-q` silences everything on stderr, including
-the summaries from `markov-train` and `generate`, and never touches stdout or the errors: the result is the same
-either way, so a pipe needs no `-q`.
+The line is written when the command finishes, in one piece, so it never gets cut in half by the records. `-q`
+silences everything on stderr, including the summaries from `markov-train` and `generate`, and never touches
+stdout or the errors: the result is the same either way, so a pipe needs no `-q`.
+
+### Progress on a terminal
+
+When stderr is a terminal, the wait is shown on one line that is redrawn in place and erased when the work is
+over, leaving the summary line above and nothing else:
+
+```
+querying *.google.com  [████████████░░░░░░░░] 61%  613/1000 records  7 pages  1.6 s
+reading words.txt  [██████░░░░░░░░░░░░░░] 31%  1.2 MiB of 3.9 MiB  1.8 s
+⠹ the zones it delegates  2.1 s
+```
+
+There is a meter when the end is known — the records a query will print, the candidates up to `-limit`, the
+bytes of a wordlist — and a spinner when it is not, as while waiting for a first answer. Nothing is drawn in the
+first 250 ms, so a fast command stays quiet, and the counts survive a narrow window: the meter is dropped before
+them.
+
+This is the same status, drawn differently, so it changes nothing else. stdout never sees it. It is left out
+entirely by `-q`, by a pipe or a file on stderr, and by `TERM=dumb`; a cron job or a logged run gets the plain
+one-line summary. When the records go to that same terminal the line is erased before each one is written, so it
+stays the bottom line and the records come out exactly as they would through a pipe.
 
 ## Zones
 

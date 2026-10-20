@@ -341,6 +341,13 @@ I tillegg:
    `-quiet` i første leveranse og er omdøpt fordi flagget nå finnes på alle
    kommandoer; det slår av statuslinjen og sammendragene på stderr, aldri feil og
    aldri noe på stdout.
+8. **Framdriftslinje når stderr er en terminal.** `generate` teller kandidater mot
+   `-limit` og `markov-train` bytes mot filstørrelsen, så begge kan vise en måler;
+   ventetiden på en forespørsel viser en spinner i stedet. Linjen tegnes om på
+   samme linje og slettes når arbeidet er over, så sammendragene er uendret.
+   Den finnes bare på en terminal: `-q`, et rør, en fil eller `TERM=dumb` gir
+   samme stderr som før, og stdout er aldri berørt. Ingen kostnad i modellen
+   eller i målingene; rammeverket ligger i `internal/cli/progress.go`.
 
 ## 9. Akseptansesjekken
 

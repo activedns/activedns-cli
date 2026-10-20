@@ -38,7 +38,7 @@ func TestOutputFormat(t *testing.T) {
 			t.Fatalf("%v: %v", tt.args, err)
 		}
 		var buf bytes.Buffer
-		n, pages, err := out.print(context.Background(), nil, page, nil, &buf)
+		n, pages, err := out.print(context.Background(), nil, page, nil, &buf, nil)
 		if err != nil {
 			t.Fatalf("%v: %v", tt.args, err)
 		}

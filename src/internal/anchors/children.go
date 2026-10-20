@@ -38,6 +38,12 @@ type ChildrenProvider struct {
 	// Max is the most zones to take. Zero means [DefaultMaxZones]. Each 100
 	// zones is one request against the rate limit.
 	Max int
+	// Progress, when set, is called once per page with the zones taken so
+	// far, how many will be taken if nothing stops the walk, whether that
+	// number is a lower bound, and the pages requested. It is for showing
+	// how a long walk is coming along; it is told nothing the caller cannot
+	// read from Stats afterwards.
+	Progress func(taken, total int, approx bool, pages int)
 	// Stats describes the last walk.
 	Stats ChildrenStats
 }
@@ -62,6 +68,23 @@ type ChildrenStats struct {
 	// OffRoot counts answered zones that were not below the root and were
 	// left out.
 	OffRoot int
+}
+
+// report tells Progress how the walk is coming along. The total is the
+// smaller of what the API says there is and what Max allows; when the API
+// says nothing, Max is an upper bound and not a target, which approx marks.
+func (p *ChildrenProvider) report(taken, max int) {
+	if p.Progress == nil {
+		return
+	}
+	total, approx := p.Stats.Known, p.Stats.KnownCapped
+	switch {
+	case total <= 0:
+		total, approx = max, true
+	case max < total:
+		total, approx = max, false
+	}
+	p.Progress(taken, total, approx, p.Stats.Pages)
 }
 
 // A Child is one delegated zone.
@@ -114,6 +137,7 @@ func (p *ChildrenProvider) Children(ctx context.Context, root string) ([]Child, 
 			seen[name] = struct{}{}
 			out = append(out, Child{Name: name, FirstSeen: z.FirstSeen, LastSeen: z.LastSeen})
 		}
+		p.report(len(out), max)
 		if !page.HasMore {
 			return out, nil
 		}

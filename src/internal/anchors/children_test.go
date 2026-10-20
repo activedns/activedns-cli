@@ -262,3 +262,85 @@ func childNames(cs []Child) string {
 }
 
 func anchorNames(as []Anchor) string { return strings.Join(Names(as), ",") }
+
+// TestChildrenProgress checks what the walk reports as it goes: the zones
+// taken so far, the total it is heading for, and the pages requested. The
+// total is the smaller of the count and Max, and is marked approximate only
+// when it is not a number the walk can actually reach.
+func TestChildrenProgress(t *testing.T) {
+	f := &fakeLister{pages: []*activedns.ZonePage{
+		page(5, false, true, 2, "a.example.com", "b.example.com"),
+		page(5, false, true, 4, "c.example.com", "d.example.com"),
+		page(5, false, false, 0, "e.example.com"),
+	}}
+	var got []string
+	p := &ChildrenProvider{Client: f, Max: 100, Progress: func(taken, total int, approx bool, pages int) {
+		got = append(got, fmt.Sprintf("%d/%d approx=%v pages=%d", taken, total, approx, pages))
+	}}
+	if _, err := p.Children(context.Background(), "example.com"); err != nil {
+		t.Fatalf("Children: %v", err)
+	}
+	want := []string{
+		"2/5 approx=false pages=1",
+		"4/5 approx=false pages=2",
+		"5/5 approx=false pages=3",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("progress = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("progress %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// TestChildrenProgressTotals covers the two totals that are not simply the
+// count: the local cap below it, and no count at all.
+func TestChildrenProgressTotals(t *testing.T) {
+	tests := []struct {
+		name  string
+		count int
+		max   int
+		want  string
+	}{
+		{name: "the cap is below the count", count: 500, max: 3, want: "2/3 approx=false pages=1"},
+		{name: "the count is below the cap", count: 500, max: 1000, want: "2/500 approx=false pages=1"},
+		{name: "no count", count: 0, max: 50, want: "2/50 approx=true pages=1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeLister{pages: []*activedns.ZonePage{
+				page(tt.count, false, false, 0, "a.example.com", "b.example.com"),
+			}}
+			var got string
+			p := &ChildrenProvider{Client: f, Max: tt.max, Progress: func(taken, total int, approx bool, pages int) {
+				got = fmt.Sprintf("%d/%d approx=%v pages=%d", taken, total, approx, pages)
+			}}
+			if _, err := p.Children(context.Background(), "example.com"); err != nil {
+				t.Fatalf("Children: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("progress = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestChildrenProgressCappedCount: past 10,000 the count is a lower bound, so
+// a walk heading for it is heading for an approximate number.
+func TestChildrenProgressCappedCount(t *testing.T) {
+	f := &fakeLister{pages: []*activedns.ZonePage{
+		page(10000, true, false, 0, "a.example.com"),
+	}}
+	var got string
+	p := &ChildrenProvider{Client: f, Max: 20000, Progress: func(taken, total int, approx bool, pages int) {
+		got = fmt.Sprintf("%d/%d approx=%v", taken, total, approx)
+	}}
+	if _, err := p.Children(context.Background(), "example.com"); err != nil {
+		t.Fatalf("Children: %v", err)
+	}
+	if got != "1/10000 approx=true" {
+		t.Errorf("progress = %q, want 1/10000 approx=true", got)
+	}
+}
