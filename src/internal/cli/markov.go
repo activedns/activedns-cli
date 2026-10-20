@@ -37,6 +37,7 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	epsilon := fs.Float64("epsilon", 0.05, "share of a numeric slot's weight spread over unobserved values; 0 keeps only observed ones")
 	strict := fs.Bool("strict", false, "stop at the first unusable input line instead of skipping it")
 	maxLine := fs.Int("max-line", corpus.DefaultMaxLineBytes, "longest input line accepted")
+	quiet := fs.Bool("q", false, "leave the status line and the summary off standard error")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -61,6 +62,12 @@ func runMarkovTrain(ctx context.Context, args []string, stdout, stderr io.Writer
 	}
 	if *tau < 0 || *alpha < 0 {
 		return usageError{"-tau and -alpha cannot be negative"}
+	}
+
+	if *quiet {
+		// Status only: an error still goes back to Run and reaches the real
+		// standard error.
+		stderr = io.Discard
 	}
 
 	r, closeInput, err := openInput(*input)
@@ -149,6 +156,11 @@ func runMarkovInspect(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	chain := fs.String("chain", "", "model file to inspect")
 	text := fs.String("text", "", "show how one label is tokenized by this model")
+	// markov-inspect writes its report to standard output and nothing to
+	// standard error, so there is no status line to leave out. -q is still
+	// accepted, so that the flag means the same thing on every command and a
+	// script need not special-case this one.
+	_ = fs.Bool("q", false, "leave the status line off standard error; this command writes none")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}

@@ -31,6 +31,7 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	asJSON := fs.Bool("json", false, "print one JSON record per zone, with the dates it was seen")
 	zonesFile := fs.String("zones-file", "", "read a local file of zones, one per line, instead of asking the API")
 	offline := fs.Bool("offline", false, "forbid every network call; needs -zones-file")
+	quiet := fs.Bool("q", false, "leave the status line off standard error")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -45,16 +46,23 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 	if err != nil {
 		return usageError{fmt.Sprintf("%v", err)}
 	}
+	if *quiet {
+		// Status only, as in every other command: an error still goes back to
+		// Run and reaches the real standard error.
+		stderr = io.Discard
+	}
 
 	var (
-		rows   []zoneRow
-		stats  anchors.ChildrenStats
-		source string
+		rows  []zoneRow
+		stats anchors.ChildrenStats
+		h     *header
 	)
 	switch {
 	case *zonesFile != "":
+		h = startLocalHeader(stderr, *quiet, "the zones under %s in %s", root, *zonesFile)
 		list, err := anchors.FileProvider{Path: *zonesFile}.Descendants(ctx, root)
 		if err != nil {
+			h.end(0, "zone", 0, err)
 			return err
 		}
 		if len(list) > *limit {
@@ -63,7 +71,6 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		for _, a := range list {
 			rows = append(rows, zoneRow{Zone: a.Name, Source: a.Source})
 		}
-		source = "read from " + *zonesFile
 	case *offline:
 		return usageError{"the zone lookup would need the network, and -offline forbids it; pass -zones-file with a local list"}
 	default:
@@ -71,9 +78,11 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		if err != nil {
 			return err
 		}
+		h = startHeader(stderr, *quiet, "the zones %s delegates", root)
 		p := &anchors.ChildrenProvider{Client: client, Max: *limit}
 		children, err := p.Children(ctx, root)
 		if err != nil {
+			h.end(0, "zone", 0, err)
 			return err
 		}
 		stats = p.Stats
@@ -86,7 +95,6 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 				Source:    anchors.SourceZoneDBChildren,
 			})
 		}
-		source = "as known to activedns.net"
 	}
 
 	bw := bufio.NewWriter(stdout)
@@ -100,10 +108,12 @@ func runZones(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 			return err
 		}
 	}
-	if err := bw.Flush(); err != nil {
-		return err
+	flushErr := bw.Flush()
+	h.end(len(rows), "zone", stats.Pages, flushErr)
+	if flushErr != nil {
+		return flushErr
 	}
-	reportZones(stderr, root, len(rows), source, *limit, stats)
+	reportZones(stderr, root, len(rows), *limit, stats)
 	return nil
 }
 
@@ -114,15 +124,14 @@ type zoneRow struct {
 	Source    string     `json:"source"`
 }
 
-// reportZones says what the list is and, when it is short, which of the
-// reasons made it short. An empty answer and a truncated one must not read
-// alike.
-func reportZones(stderr io.Writer, root string, n int, source string, limit int, st anchors.ChildrenStats) {
+// reportZones adds a line for each way the list can be shorter than the whole
+// truth. The count itself is in the status line; these are the reasons, and an
+// empty answer and a truncated one must not read alike.
+func reportZones(stderr io.Writer, root string, n int, limit int, st anchors.ChildrenStats) {
 	if n == 0 {
-		fmt.Fprintf(stderr, "zones: no zones are known as delegated under %s (%s)\n", root, source)
+		fmt.Fprintf(stderr, "zones: nothing is known as delegated under %s; it may delegate none, or none may be in the database\n", root)
 		return
 	}
-	fmt.Fprintf(stderr, "zones: %s delegated under %s, %s\n", plural(n, "zone"), root, source)
 	switch {
 	case st.Truncated:
 		fmt.Fprintf(stderr, "zones: the list stopped at -limit %d of %s; raise it for more\n", limit, knownCount(st))

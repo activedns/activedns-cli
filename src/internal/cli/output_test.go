@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"flag"
+	"strings"
 	"testing"
 	"time"
 
@@ -37,11 +38,20 @@ func TestOutputFormat(t *testing.T) {
 			t.Fatalf("%v: %v", tt.args, err)
 		}
 		var buf bytes.Buffer
-		if err := out.print(context.Background(), nil, page, nil, &buf); err != nil {
+		n, pages, err := out.print(context.Background(), nil, page, nil, &buf)
+		if err != nil {
 			t.Fatalf("%v: %v", tt.args, err)
 		}
 		if buf.String() != tt.want {
 			t.Errorf("%v:\n got %q\nwant %q", tt.args, buf.String(), tt.want)
+		}
+		// The counts are what the status line reports: records printed, and
+		// the one page they came from.
+		if want := strings.Count(tt.want, "\n"); n != want {
+			t.Errorf("%v: printed %d records, want %d", tt.args, n, want)
+		}
+		if pages != 1 {
+			t.Errorf("%v: %d pages, want 1", tt.args, pages)
 		}
 	}
 }

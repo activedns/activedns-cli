@@ -43,7 +43,7 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	asJSON := fs.Bool("json", false, "print one JSON record per candidate")
 	maxFrontier := fs.Int("max-frontier", generate.DefaultMaxFrontier, "most search states held at once")
 	maxExpanded := fs.Int("max-expanded", generate.DefaultMaxExpanded, "most search states processed")
-	quiet := fs.Bool("quiet", false, "leave out the summary on standard error")
+	quiet := fs.Bool("q", false, "leave the status line and the summary off standard error")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -68,6 +68,11 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 	if *limit <= 0 {
 		return usageError{"-limit must be positive"}
 	}
+	if *quiet {
+		// Everything below writes status, not result. Errors go back to Run
+		// and reach the real standard error either way.
+		stderr = io.Discard
+	}
 
 	m, err := model.ReadFile(*chain)
 	if err != nil {
@@ -90,7 +95,7 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		if err != nil {
 			return err
 		}
-		anchorList, err = anchors.Collect(ctx, root, provider)
+		anchorList, err = collectAnchors(ctx, stderr, *quiet, root, provider)
 		if err != nil {
 			return err
 		}
@@ -160,10 +165,29 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer) e
 			return err
 		}
 	}
-	if !*quiet {
-		reportGenerate(stderr, stats, anchorList, opt)
-	}
+	reportGenerate(stderr, stats, anchorList, opt)
 	return nil
+}
+
+// collectAnchors gathers the starting points, with a status line when the
+// zones have to be fetched. That request is the only one this part of the
+// program makes, so it is the part worth seeing; reading a local file is
+// reported by the summary alone.
+func collectAnchors(ctx context.Context, stderr io.Writer, quiet bool, root string, p anchors.Provider) ([]anchors.Anchor, error) {
+	cp, remote := p.(*anchors.ChildrenProvider)
+	if !remote {
+		return anchors.Collect(ctx, root, p)
+	}
+	h := startHeader(stderr, quiet, "the zones %s delegates", root)
+	list, err := anchors.Collect(ctx, root, p)
+	if err != nil {
+		h.end(0, "zone", 0, err)
+		return nil, err
+	}
+	// The root is a starting point too, and Collect puts it first; the count
+	// here is of the zones that were looked up.
+	h.end(len(list)-1, "zone", cp.Stats.Pages, nil)
+	return list, nil
 }
 
 // limitAdvice says what a resource limit means for the options that were

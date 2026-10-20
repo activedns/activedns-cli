@@ -38,6 +38,7 @@ type output struct {
 	json    bool
 	format  string
 	sep     string
+	quiet   bool
 	columns []func(activedns.Record) string
 }
 
@@ -46,6 +47,7 @@ func (o *output) register(fs *flag.FlagSet) {
 	fs.BoolVar(&o.json, "json", false, "print records as JSON, one per line")
 	fs.StringVar(&o.format, "format", "domain,ip,as,time", "comma-separated fields to print: "+fieldNames)
 	fs.StringVar(&o.sep, "sep", " ", "separator between the fields of -format")
+	fs.BoolVar(&o.quiet, "q", false, "leave the status line off standard error")
 }
 
 // check validates the output flags after fs is parsed.
@@ -74,44 +76,47 @@ func (o *output) check(fs *flag.FlagSet) error {
 }
 
 // print writes the records of page and of the pages after it, until the
-// limit is reached or there are no more.
-func (o *output) print(ctx context.Context, client *activedns.Client, page *activedns.Page, err error, w io.Writer) error {
+// limit is reached or there are no more. It returns how many records it
+// printed and how many pages that took, for the status line: both counts are
+// what happened, including when the run ended early.
+func (o *output) print(ctx context.Context, client *activedns.Client, page *activedns.Page, err error, w io.Writer) (int, int, error) {
 	bw := bufio.NewWriter(w)
 	defer bw.Flush()
 	enc := json.NewEncoder(bw)
 	values := make([]string, len(o.columns))
 
-	printed := 0
+	printed, pages := 0, 0
 	for err == nil {
+		pages++
 		for _, r := range page.Records {
 			if o.limit > 0 && printed >= o.limit {
-				return nil
+				return printed, pages, nil
 			}
 			if o.json {
 				if err := enc.Encode(r); err != nil {
-					return err
+					return printed, pages, err
 				}
 			} else {
 				for i, column := range o.columns {
 					values[i] = column(r)
 				}
 				if _, err := fmt.Fprintln(bw, strings.Join(values, o.sep)); err != nil {
-					return err
+					return printed, pages, err
 				}
 			}
 			printed++
 		}
 		if !page.HasMore || (o.limit > 0 && printed >= o.limit) {
-			return nil
+			return printed, pages, nil
 		}
 		// show what we have before waiting for the next page
 		if err := bw.Flush(); err != nil {
-			return err
+			return printed, pages, err
 		}
 		page, err = client.Next(ctx, page)
 	}
 	if errors.Is(err, activedns.ErrNoMore) {
-		return nil
+		return printed, pages, nil
 	}
-	return err
+	return printed, pages, err
 }

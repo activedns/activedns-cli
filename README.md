@@ -22,6 +22,24 @@ The CLI has its own public token built in, so it works without an account. Its l
 rate are shared by everyone using it. Set `ACTIVEDNS_TOKEN` to use a token of your own instead; combined searches
 need one.
 
+### The status line, and `-q`
+
+Each command writes one line of status to stderr, and `-q` leaves it out:
+
+```
+$ activedns query -limit 300 '*.example.com' > names.txt
+# ActiveDNS (activedns.net): querying *.example.com ... done (237 records, 3 pages, 142 ms)
+```
+
+The count is what was printed, the pages only when there was more than one, and the time is how long it took.
+A command that fails says `failed after 142 ms` instead of a count, so the error that follows is not read as
+part of the answer. The site is named when it was asked; work done here says `# ActiveDNS:` alone.
+
+The line is written when the command finishes, in one piece, so it never gets cut in half by the records — which
+means that with both streams on a terminal it appears after them. `-q` silences everything on stderr, including
+the summaries from `markov-train` and `generate`, and never touches stdout or the errors: the result is the same
+either way, so a pipe needs no `-q`.
+
 ## Zones
 
 `zones` lists the zones a domain delegates, as the ActiveDNS zone database knows them. One name per line and
@@ -126,7 +144,7 @@ the counts and one with the counts stripped:
 $ activedns markov-train -input hostnames-counts.txt -output counted.mc
 $ awk '!/^#/ && NF==2 {print $2} !/^#/ && NF==1 {print}' hostnames-counts.txt > plain.txt
 $ activedns markov-train -input plain.txt -output plain.mc
-$ activedns generate -chain counted.mc -words -offline -limit 8 -quiet
+$ activedns generate -chain counted.mc -words -offline -limit 8 -q
 www
 mail
 smtp
@@ -135,7 +153,7 @@ ns2
 api
 ftp
 web
-$ activedns generate -chain plain.mc -words -offline -limit 8 -quiet
+$ activedns generate -chain plain.mc -words -offline -limit 8 -q
 dev
 test
 api

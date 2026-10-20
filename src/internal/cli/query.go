@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 
 	activedns "github.com/activedns/activedns-go"
 )
@@ -28,13 +29,19 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		fs.Usage()
 		return usageError{"query takes exactly one query"}
 	}
+	if out.quiet {
+		stderr = io.Discard
+	}
 
 	client, err := newClient()
 	if err != nil {
 		return err
 	}
+	h := startHeader(stderr, out.quiet, "querying %s", fs.Arg(0))
 	page, err := client.Query(ctx, fs.Arg(0), pageSize(out.limit)...)
-	return out.print(ctx, client, page, err, stdout)
+	n, pages, err := out.print(ctx, client, page, err, stdout)
+	h.end(n, "record", pages, err)
+	return err
 }
 
 func runCombined(ctx context.Context, args []string, stdout, stderr io.Writer) error {
@@ -60,13 +67,35 @@ func runCombined(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		fs.Usage()
 		return usageError{"combined takes no arguments, only options"}
 	}
+	if out.quiet {
+		stderr = io.Discard
+	}
 
 	client, err := newClient()
 	if err != nil {
 		return err
 	}
+	h := startHeader(stderr, out.quiet, "querying %s", describeCombined(q))
 	page, err := client.QueryCombined(ctx, q, pageSize(out.limit)...)
-	return out.print(ctx, client, page, err, stdout)
+	n, pages, err := out.print(ctx, client, page, err, stdout)
+	h.end(n, "record", pages, err)
+	return err
+}
+
+// describeCombined names a combined query for the status line: the parts that
+// were given, in the order they are matched.
+func describeCombined(q activedns.Combined) string {
+	var parts []string
+	if q.Domain != "" {
+		parts = append(parts, q.Domain)
+	}
+	if q.IP != "" {
+		parts = append(parts, "in "+q.IP)
+	}
+	if q.ASN != 0 {
+		parts = append(parts, fmt.Sprintf("in AS%d", q.ASN))
+	}
+	return strings.Join(parts, " ")
 }
 
 func pageSize(limit int) []activedns.QueryOption {

@@ -391,7 +391,7 @@ func TestCountsChangeTheRanking(t *testing.T) {
 
 	top := func(chain string) []string {
 		t.Helper()
-		code, stdout, stderr := cli(t, "generate", "-chain", chain, "-words", "-offline", "-limit", "5", "-quiet")
+		code, stdout, stderr := cli(t, "generate", "-chain", chain, "-words", "-offline", "-limit", "5", "-q")
 		if code != exitOK {
 			t.Fatalf("generate exit %d: %s", code, stderr)
 		}

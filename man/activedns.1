@@ -414,9 +414,6 @@ falls as a run goes on, so it is generous.
 .BI \-max\-expanded " n"
 The most search states processed (default 5000000), with the same behaviour
 on reaching it.
-.TP
-.B \-quiet
-Leave out the summary on standard error.
 .SH ZONES OPTIONS
 .TP
 .BI \-limit " n"
@@ -442,6 +439,39 @@ instead of asking the API. No request is made, and the dates are not known.
 Forbid every network call. It needs
 .BR \-zones\-file ,
 since the lookup itself is a request.
+.SH QUIET
+Every command takes
+.BR \-q .
+Without it, a command writes one line of status to standard error:
+.PP
+.RS
+.EX
+# ActiveDNS (activedns.net): querying *.example.com ... done (37 records, 18 ms)
+.EE
+.RE
+.PP
+The name of the site appears when the work was a request to it, and
+.B "# ActiveDNS:"
+alone when it was not. The count is what was printed, the number of pages is
+given only when there was more than one, and the time is how long the command
+took. A command that fails closes the line with
+.B failed
+instead of a count, so the error that follows is not read as part of the
+answer.
+.PP
+.B \-q
+leaves out that line and everything else a command writes to standard error,
+including the summaries of
+.B markov\-train
+and
+.BR generate .
+It does not silence errors, and it changes nothing on standard output:
+the result is the same with or without it, which is why a pipe never needs
+.BR \-q .
+.B markov\-inspect
+writes its report to standard output and no status at all, so
+.B \-q
+is accepted there and has nothing to do.
 .SH ENVIRONMENT
 .TP
 .B ACTIVEDNS_TOKEN

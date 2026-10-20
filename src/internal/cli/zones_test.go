@@ -124,11 +124,15 @@ func TestZones(t *testing.T) {
 	if got := outLines(stdout); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("zones = %v, want %v", got, want)
 	}
-	if !strings.Contains(stderr, "3 zones delegated under gov.it") {
-		t.Errorf("stderr does not summarise the answer: %q", stderr)
+	// One line of status, naming the site that was asked and what came back.
+	if !strings.HasPrefix(stderr, "# ActiveDNS (activedns.net): the zones gov.it delegates ... done (3 zones, ") {
+		t.Errorf("stderr is not the status line: %q", stderr)
 	}
-	if strings.Contains(stderr, "raise it for more") {
-		t.Errorf("a complete list was reported as cut short: %q", stderr)
+	if strings.Count(stderr, "\n") != 1 {
+		t.Errorf("stderr is more than one line: %q", stderr)
+	}
+	if strings.Contains(stderr, "page") {
+		t.Errorf("one page was counted out loud: %q", stderr)
 	}
 }
 
@@ -191,6 +195,9 @@ func TestZonesPagesAndSaysWhenItStopped(t *testing.T) {
 	if got := outLines(stdout); len(got) != 3 {
 		t.Fatalf("got %d zones, want the 3 asked for: %v", len(got), got)
 	}
+	if !strings.Contains(stderr, "done (3 zones, 2 pages, ") {
+		t.Errorf("stderr does not report the pages it took: %q", stderr)
+	}
 	if !strings.Contains(stderr, "stopped at -limit 3 of at least 10000 known") {
 		t.Errorf("stderr does not say the list was cut short: %q", stderr)
 	}
@@ -228,8 +235,11 @@ func TestZonesEmpty(t *testing.T) {
 	if stdout != "" {
 		t.Errorf("stdout = %q, want nothing", stdout)
 	}
-	if !strings.Contains(stderr, "no zones are known as delegated under example.com") {
-		t.Errorf("stderr %q does not distinguish an empty answer", stderr)
+	if !strings.Contains(stderr, "done (0 zones, ") {
+		t.Errorf("stderr %q does not report an empty answer as one", stderr)
+	}
+	if !strings.Contains(stderr, "nothing is known as delegated under example.com") {
+		t.Errorf("stderr %q does not say what an empty answer means", stderr)
 	}
 }
 
@@ -245,8 +255,50 @@ func TestZonesAPIFailure(t *testing.T) {
 	if stdout != "" {
 		t.Errorf("stdout = %q, want nothing", stdout)
 	}
-	if strings.Contains(stderr, "no zones are known") {
-		t.Errorf("a failed lookup was reported as an empty answer: %q", stderr)
+	if strings.Contains(stderr, "nothing is known") || strings.Contains(stderr, "done (") {
+		t.Errorf("a failed lookup was reported as an answer: %q", stderr)
+	}
+	if !strings.Contains(stderr, "failed after") {
+		t.Errorf("stderr leaves the status line unfinished: %q", stderr)
+	}
+}
+
+// TestZonesQuiet checks that -q leaves standard error empty while standard
+// output is unchanged, which is what makes the status line safe to have on by
+// default.
+func TestZonesQuiet(t *testing.T) {
+	forbidNetwork(t)
+	fakeAPI(t, zonePages(t, zonePage{names: []string{"agid.gov.it", "pagopa.gov.it"}}))
+
+	code, stdout, stderr := cli(t, "zones", "-q", "gov.it")
+	if code != exitOK {
+		t.Fatalf("exit %d: %s", code, stderr)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing", stderr)
+	}
+	if got := outLines(stdout); strings.Join(got, ",") != "agid.gov.it,pagopa.gov.it" {
+		t.Errorf("-q changed stdout: %v", got)
+	}
+}
+
+// TestZonesQuietKeepsTheNotes checks that -q silences the reasons a list is
+// short as well: they are status, and an unasked-for answer is not improved
+// by half of it.
+func TestZonesQuietKeepsErrors(t *testing.T) {
+	forbidNetwork(t)
+	fakeAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, `{"error":"nope"}`, http.StatusInternalServerError)
+	})
+	code, _, stderr := cli(t, "zones", "-q", "gov.it")
+	if code != exitError {
+		t.Errorf("exit %d, want %d", code, exitError)
+	}
+	if !strings.Contains(stderr, "activedns:") {
+		t.Errorf("-q silenced the error as well: %q", stderr)
+	}
+	if strings.Contains(stderr, "# ActiveDNS") {
+		t.Errorf("-q left the status line in: %q", stderr)
 	}
 }
 
@@ -262,8 +314,13 @@ func TestZonesFromFile(t *testing.T) {
 	if got := outLines(stdout); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("zones = %v, want %v", got, want)
 	}
-	if !strings.Contains(stderr, "read from testdata/zones.txt") {
-		t.Errorf("stderr does not name the source: %q", stderr)
+	// Nothing was asked of activedns.net, so the status line does not say it
+	// was; it names the file instead.
+	if !strings.HasPrefix(stderr, "# ActiveDNS: the zones under example.com in testdata/zones.txt ... done (3 zones, ") {
+		t.Errorf("stderr is not the local status line: %q", stderr)
+	}
+	if strings.Contains(stderr, "activedns.net") {
+		t.Errorf("a local read named the site it never asked: %q", stderr)
 	}
 }
 

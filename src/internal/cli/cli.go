@@ -29,7 +29,8 @@ Commands:
 Environment:
   ACTIVEDNS_TOKEN  your own API token; without it the CLI's public token is used
 
-Run 'activedns <command> -h' for the options of a command.
+Every command writes one line of status to standard error, and -q leaves it
+out. Run 'activedns <command> -h' for the options of a command.
 
 markov-train and markov-inspect never reach the network, and neither does
 generate unless -subzones asks for the zones a domain delegates. -offline

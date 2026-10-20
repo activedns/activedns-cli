@@ -336,8 +336,11 @@ I tillegg:
    resonnement uavhengig.
 7. **Ekstra flagg utover R1-tabellen**: `-min-context-support`, `-tau`, `-alpha`,
    `-epsilon`, `-max-line` og `-strict` på `markov-train`, og `-max-frontier`,
-   `-max-expanded` og `-quiet` på `generate`. Planen krever at disse parameterne skal
-   kunne måles (kapittel 8.4, 13, 17.2), og ablasjonene trenger dem.
+   `-max-expanded` og `-q` på `generate`. Planen krever at disse parameterne skal
+   kunne måles (kapittel 8.4, 13, 17.2), og ablasjonene trenger dem. `-q` het
+   `-quiet` i første leveranse og er omdøpt fordi flagget nå finnes på alle
+   kommandoer; det slår av statuslinjen og sammendragene på stderr, aldri feil og
+   aldri noe på stdout.
 
 ## 9. Akseptansesjekken
 
