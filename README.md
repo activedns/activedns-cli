@@ -13,10 +13,34 @@ activedns zones gov.it                                    # the zones a domain d
 activedns version
 ```
 
-By default each record is printed as `domain ip as time`, separated by spaces. `-format` picks the fields from
-`domain`, `ip`, `as` and `time` (the latest observation, RFC 3339 in UTC), and `-sep` changes the separator. An
-unknown AS number is printed as `-`, so every line has the same columns. `-json` prints the whole record instead,
-and cannot be combined with `-format` or `-sep`.
+By default each record is printed as `domain ip as time`, separated by spaces. `-format` picks the fields and
+`-sep` changes the separator. An unknown value is printed as `-`, so every line has the same columns. `-json`
+prints the whole record instead, and cannot be combined with `-format` or `-sep`. The fields are:
+
+| field | what it holds |
+| --- | --- |
+| `domain` | the name that matched the query (see CNAMEs below) |
+| `ip` | the address |
+| `as` | the AS number holding the address |
+| `time` | the latest observation, RFC 3339 in UTC |
+| `cname_target` | the name that owns the address, when `domain` is an alias for it |
+| `chain` | each matching alias down to the owner, hops joined by `>`, aliases by `|` |
+| `known_as` | names pointing at the owner, on address, network and AS searches |
+
+### CNAMEs
+
+A record is held by the name that *owns* the address, which for a CNAME is the name at the end of the chain. Most
+of `*.microsoft.com` ends up on Azure and Akamai, so `domain` is the name that **matched the query** rather than
+the owner it leads to, and the owner is in `cname_target`:
+
+```
+$ activedns query -limit 2 -format domain,cname_target '*.microsoft.com'
+api-eu.security.microsoft.com mps-mde-prd-weu-4-service-tag.westeurope.cloudapp.azure.com
+docs.trip.microsoft.com -
+```
+
+A record whose own name answers the query is left alone, and its `cname_target` is `-`. This is the same rule the
+web site's CSV export follows. `-json` is unchanged: it carries `domain` as the owner, with `aliases` beside it.
 
 The CLI has its own public token built in, so it works without an account. Its limits on networks, pages and
 rate are shared by everyone using it. Set `ACTIVEDNS_TOKEN` to use a token of your own instead; combined searches

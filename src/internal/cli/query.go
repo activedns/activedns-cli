@@ -29,6 +29,7 @@ func runQuery(ctx context.Context, args []string, stdout, stderr io.Writer) erro
 		fs.Usage()
 		return usageError{"query takes exactly one query"}
 	}
+	out.query = fs.Arg(0)
 	if out.quiet {
 		stderr = io.Discard
 	}
@@ -72,6 +73,7 @@ func runCombined(ctx context.Context, args []string, stdout, stderr io.Writer) e
 		fs.Usage()
 		return usageError{"combined takes no arguments, only options"}
 	}
+	out.query = q.Domain
 	if out.quiet {
 		stderr = io.Discard
 	}

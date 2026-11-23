@@ -235,18 +235,43 @@ may page to.
 .TP
 .BI \-format " fields"
 Comma-separated fields to print, separated by
-.BR \-sep :
-.BR domain ,
-.BR ip ,
-.B as
-and
-.B time
-(the latest observation, RFC 3339 in UTC).
+.BR \-sep .
 The default is
 .BR domain,ip,as,time .
-An unknown AS number is printed as
+An unknown value is printed as
 .BR \- ,
 so every line has the same number of fields.
+The fields are:
+.RS
+.TP
+.B domain
+The name that matched the query; see
+.B CNAMES
+below.
+.TP
+.B ip
+The address.
+.TP
+.B as
+The AS number holding the address.
+.TP
+.B time
+The latest observation, RFC 3339 in UTC.
+.TP
+.B cname_target
+The name that owns the address, when
+.B domain
+is an alias leading to it.
+.TP
+.B chain
+Each matching alias down to the owner, hops joined by
+.BR > ,
+aliases by
+.BR | .
+.TP
+.B known_as
+Names pointing at the owner, on address, network and AS number searches.
+.RE
 .TP
 .BI \-sep " separator"
 The separator between fields (default a single space).
@@ -257,6 +282,33 @@ Cannot be combined with
 .B \-format
 or
 .BR \-sep .
+.SH CNAMES
+A record is held by the name that
+.I owns
+the address, which for a CNAME is the name at the end of the chain. Most of
+.B *.microsoft.com
+ends up on Azure and Akamai, so
+.B domain
+is the name that matched the query rather than the owner it leads to, and the
+owner is in
+.BR cname_target :
+.PP
+.EX
+$ activedns query \-limit 2 \-format domain,cname_target \(aq*.microsoft.com\(aq
+api\-eu.security.microsoft.com mps\-mde\-prd\-weu\-4\-service\-tag.westeurope.cloudapp.azure.com
+docs.trip.microsoft.com \-
+.EE
+.PP
+A record whose own name answers the query is left alone, and its
+.B cname_target
+is
+.BR \- .
+.B \-json
+is unchanged: it carries
+.B domain
+as the owner, with
+.B aliases
+beside it.
 .SH MODEL OPTIONS
 These options apply to
 .BR markov\-train .
