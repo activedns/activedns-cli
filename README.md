@@ -302,6 +302,24 @@ Download the `.deb` for your architecture from the
 sudo apt install ./activedns_<version>_amd64.deb
 ```
 
+To install with Go 1.26 or newer, clone the repository and install from the module in `src/`:
+
+```
+git clone https://github.com/activedns/activedns-cli
+cd activedns-cli/src
+go install ./cmd/activedns
+```
+
+The binary is written to `$(go env GOPATH)/bin`, usually `~/go/bin`. Add that directory to your `PATH` if it
+is not there already:
+
+```
+export PATH="$PATH:$(go env GOPATH)/bin"
+```
+
+Because the module lives in `src/` rather than at the repository root, `go install` with a module path
+(`...@latest`) does not work; use the clone above. Such a build reports its version as `dev`.
+
 ## Layout
 
 ```
