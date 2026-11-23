@@ -1,0 +1,4 @@
+# Known descendant zones of example.com, for the offline tests.
+dev.example.com
+prod.eu.example.com
+customer-12341.example.com

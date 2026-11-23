@@ -1,4 +1,4 @@
-.TH ACTIVEDNS 1 2026-10-15 "activedns" "User Commands"
+.TH ACTIVEDNS 1 2026-10-18 "activedns" "User Commands"
 .SH NAME
 activedns \- query the ActiveDNS passive DNS database
 .SH SYNOPSIS
@@ -14,6 +14,30 @@ activedns \- query the ActiveDNS passive DNS database
 .RB [ \-asn
 .IR number ]
 .RI [ options ]
+.br
+.B activedns markov\-train
+.B \-input
+.I wordlist
+.B \-output
+.I model.mc
+.RI [ options ]
+.br
+.B activedns generate
+.B \-chain
+.I model.mc
+.B \-zone
+.I domain
+.RI [ options ]
+.br
+.B activedns markov\-inspect
+.B \-chain
+.I model.mc
+.RB [ \-text
+.IR label ]
+.br
+.B activedns zones
+.RI [ options ]
+.I domain
 .br
 .B activedns version
 .br
@@ -31,6 +55,24 @@ whose limits on networks, pages and request rate are shared by everyone
 using it. Set
 .B ACTIVEDNS_TOKEN
 to use a token of your own.
+.PP
+.BR markov\-train ,
+.B generate
+and
+.B markov\-inspect
+are a separate part of the program: they train a local model from a wordlist
+and suggest hostname candidates from it. They send no DNS query and report
+nothing anywhere.
+.B markov\-train
+and
+.B markov\-inspect
+make no API request either, and neither does
+.B generate
+unless
+.B \-subzones
+asks for the zones a domain delegates;
+.B \-offline
+forbids every call.
 .SH COMMANDS
 .TP
 .BI query " query"
@@ -55,6 +97,124 @@ or an AS number
 for example the names under a domain that are hosted in one network.
 Needs a token of your own.
 .TP
+.B markov\-train
+Train a local hostname model from a wordlist and write it to
+.BR \-output ,
+conventionally with a
+.B .mc
+suffix. The input is read from
+.B \-input
+or from standard input for
+.BR \- .
+A line is either a bare DNS label or a count and a label separated by
+whitespace:
+.IP
+.EX
+148302 www
+9014 mail
+www\-01
+.EE
+.IP
+The count is how often that label was observed, and it scales the label's
+contribution to the transition probabilities, so a name the input counted
+often is generated before one it counted rarely. A line without a count
+weighs 1, and the two forms may be mixed, which
+.B markov\-train
+reports on standard error because it is more often a mistake in the file than
+an intention. A label repeated with counts has them summed; a label repeated
+without one still weighs 1, since a repeated word in a plain wordlist is not a
+second observation.
+.IP
+A count moves probabilities and nothing else. The sub-word merges, the numeric
+families and a context's own support are all counts of distinct labels, so no
+single label, however frequent, can buy a sub-word, license a pattern or win
+the model's full trust in a context it is the only evidence for. The stored
+.B weight_policy
+says which of the two a model was trained on, and
+.B markov\-inspect
+prints it.
+.IP
+A count is not evidence that a name resolves. It says how common the name was
+in the input, which is a fact about the input.
+.IP
+Lines that are not a single label in the profile of
+.B a\-z,
+.B 0\-9
+and
+.B \-
+are counted by reason and skipped, or, with
+.BR \-strict ,
+stop the run.
+.IP
+The model is one chain over three kinds of token: single characters, sub-words
+learned from the data, and numeric patterns such as
+.B {N2}
+for a two digit slot, which keeps leading zeros and covers
+.B 00
+to
+.BR 99 .
+No word is built in; the vocabulary comes from the input. Training statistics
+go to standard error.
+.TP
+.B generate
+Stream ranked hostname candidates from the model named by
+.BR \-chain ,
+one FQDN per line without a trailing dot and with nothing else on standard
+output, so the output pipes straight into another tool. The target domain is
+.BR \-zone ,
+or
+.B \-words
+generates relative labels with no domain suffix.
+.IP
+Candidates come out cheapest first. A candidate's score is the cost of the
+cheapest way the model can spell it. It is not a probability that the host
+exists, and
+.B generate
+resolves nothing and checks nothing.
+.TP
+.B markov\-inspect
+Print what a stored model contains: its format version, identity,
+capabilities, what it was trained on, the support unit, the thresholds and
+smoothing parameters, the vocabulary and table sizes, and the first learned
+merges and pattern families. With
+.B \-text
+it also shows how one label is tokenized, the value of each numeric slot, and
+the cost of that canonical encoding. It does not need the wordlist the model
+was trained on.
+.TP
+.BI zones " domain"
+List the zones
+.I domain
+delegates, one name per line on standard output, the most recently seen
+first. The domain itself is not one of its own children, and the list is what
+the zone database knows rather than every zone that exists.
+.IP
+A delegated zone and a name seen below the domain are different things.
+.B agid.gov.it
+is a zone of its own, while
+.B www.agid.gov.it
+is a name in it, and names are what
+.B query
+answers:
+.B activedns zones gov.it
+and then
+.BR "activedns query '*.agid.gov.it'" .
+A wildcard search has to be under a registrable domain, so the API refuses
+.BR *.gov.it ,
+.B *.it
+and
+.BR *.co.uk ;
+for a public suffix,
+.B zones
+is the question that has an answer.
+.IP
+Standard error says when the answer is short and why: the local
+.B \-limit
+stopped it, the token would not page deeper, or nothing is known. An empty
+answer and a truncated one never read alike. With
+.B \-zones\-file
+the names are read from a local file instead and no request is made.
+.TP
 .B version
 Print the version of the program and of the activedns-go library.
 .TP
@@ -75,18 +235,43 @@ may page to.
 .TP
 .BI \-format " fields"
 Comma-separated fields to print, separated by
-.BR \-sep :
-.BR domain ,
-.BR ip ,
-.B as
-and
-.B time
-(the latest observation, RFC 3339 in UTC).
+.BR \-sep .
 The default is
 .BR domain,ip,as,time .
-An unknown AS number is printed as
+An unknown value is printed as
 .BR \- ,
 so every line has the same number of fields.
+The fields are:
+.RS
+.TP
+.B domain
+The name that matched the query; see
+.B CNAMES
+below.
+.TP
+.B ip
+The address.
+.TP
+.B as
+The AS number holding the address.
+.TP
+.B time
+The latest observation, RFC 3339 in UTC.
+.TP
+.B cname_target
+The name that owns the address, when
+.B domain
+is an alias leading to it.
+.TP
+.B chain
+Each matching alias down to the owner, hops joined by
+.BR > ,
+aliases by
+.BR | .
+.TP
+.B known_as
+Names pointing at the owner, on address, network and AS number searches.
+.RE
 .TP
 .BI \-sep " separator"
 The separator between fields (default a single space).
@@ -97,6 +282,277 @@ Cannot be combined with
 .B \-format
 or
 .BR \-sep .
+.SH CNAMES
+A record is held by the name that
+.I owns
+the address, which for a CNAME is the name at the end of the chain. Most of
+.B *.microsoft.com
+ends up on Azure and Akamai, so
+.B domain
+is the name that matched the query rather than the owner it leads to, and the
+owner is in
+.BR cname_target :
+.PP
+.EX
+$ activedns query \-limit 2 \-format domain,cname_target \(aq*.microsoft.com\(aq
+api\-eu.security.microsoft.com mps\-mde\-prd\-weu\-4\-service\-tag.westeurope.cloudapp.azure.com
+docs.trip.microsoft.com \-
+.EE
+.PP
+A record whose own name answers the query is left alone, and its
+.B cname_target
+is
+.BR \- .
+.B \-json
+is unchanged: it carries
+.B domain
+as the owner, with
+.B aliases
+beside it.
+.SH MODEL OPTIONS
+These options apply to
+.BR markov\-train .
+Their defaults are development starting points, not tuned values.
+.TP
+.BI \-context " n"
+How many previous tokens the model may use when choosing the next one
+(default 3). It counts tokens, not characters and not DNS levels.
+.TP
+.BI \-vocab\-size " n"
+How many sub-word merges to learn (default 2048). The structural tokens, the
+single characters and the numeric patterns come in addition. A small corpus
+gets fewer merges rather than filler.
+.TP
+.BI \-numeric\-max\-width " n"
+The widest digit span that may become a
+.B {Nw}
+pattern (default 3).
+.B 0
+turns patterns off entirely.
+.TP
+.BI \-min\-pair\-support " n"
+How many distinct entries a token pair needs before it is merged (default 2).
+.TP
+.BI \-min\-pattern\-support " n"
+How many distinct entries a shape needs before a digit slot in it is
+generalized (default 2). A slot also needs at least two different observed
+values, so a lone
+.B ipv6
+does not become a claim about
+.B ipv0
+to
+.BR ipv9 .
+.TP
+.BI \-min\-context\-support " n"
+The least support a context needs before it is used instead of a shorter one
+(default 1).
+.TP
+.BI \-tau " x"
+The interpolation constant (default 10): a context of support
+.I D
+is weighted
+.IR D /( D + tau )
+against the shorter context behind it.
+.TP
+.BI \-alpha " x"
+An additive floor for single alphabetic characters in the base distribution
+(default 0.01), so a learned word cannot make the characters it was built
+from unreachable.
+.TP
+.BI \-epsilon " x"
+The share of a numeric slot's weight spread over values that were never
+observed (default 0.05).
+.B 0
+keeps only the observed values.
+.TP
+.B \-strict
+Stop at the first unusable input line instead of counting and skipping it.
+.TP
+.BI \-max\-line " n"
+The longest input line accepted (default 4096). A longer line is reported and
+skipped, never truncated into a different valid label.
+.SH GENERATE OPTIONS
+.TP
+.BI \-chain " file"
+The model to generate from. Required.
+.TP
+.BI \-zone " domain"
+The target domain. Required unless
+.B \-words
+is given. Every candidate stays inside it.
+.TP
+.B \-words
+Generate relative labels without a domain suffix. Not combined with
+.B \-zone
+or
+.BR \-subzones .
+.TP
+.B \-subzones
+Also use the zones
+.B \-zone
+delegates as starting points, with the target itself always among them. A
+known zone is a condition, not something the model has to guess, so a long or
+unusual zone name costs a candidate nothing.
+.IP
+The zones are looked up with the zone database, which is the one network call
+this part of the program makes.
+.B \-zones\-file
+reads them from a local file instead, and standard error reports how many
+starting points came from which source, so a delegation is never counted as
+the target itself. A zone the database does not know of is not a zone the
+model invents.
+.TP
+.BI \-zones\-file " file"
+A local file of known zones, one name per line, with blank lines and
+.B #
+comments ignored. Each name must lie below
+.BR \-zone ,
+compared at a label boundary:
+.B badexample.com
+is not below
+.BR example.com .
+.TP
+.BI \-max\-zones " n"
+With
+.BR \-subzones ,
+the most zones to take as starting points (default 100). Each 100 zones is
+one request.
+.TP
+.B \-offline
+Forbid every network call. Training, inspection and generation from a local
+file never make one in any case; this makes the guarantee explicit, and it
+turns
+.B \-subzones
+without a local file into an error rather than a lookup.
+.TP
+.BI \-limit " n"
+The most unique candidates to print in total across all starting points
+(default 10000). It is not a per-zone count and not a number of DNS queries.
+.TP
+.BI \-output " file"
+Write to this file instead of standard output. The file is written through a
+temporary file in the same directory and renamed into place only on success,
+so a complete earlier file is never replaced by a partial one.
+.TP
+.BI \-exclude " file"
+A file of already known full names to leave out, normalized the same way a
+candidate is. An excluded name does not count against
+.BR \-limit .
+.TP
+.B \-json
+Print one JSON object per candidate, with
+.BR hostname ,
+.BR anchor ,
+.BR cost ,
+.B model_id
+and
+.BR rank_mode .
+.TP
+.BI \-max\-frontier " n"
+The most search states held at once (default 250000). Reaching it stops the
+run with an explicit error saying how many candidates were delivered; the
+output so far is correct but incomplete.
+.IP
+The frontier grows with the number of candidates delivered, so no fixed value
+serves an unbounded
+.BR \-limit .
+The error reports the states held and processed per candidate that the run
+actually reached, and what that rate implies for the
+.B \-limit
+that was asked for, so the next attempt can be set from a measurement rather
+than guessed. The estimate is a straight line through one point and the rate
+falls as a run goes on, so it is generous.
+.TP
+.BI \-max\-expanded " n"
+The most search states processed (default 5000000), with the same behaviour
+on reaching it.
+.SH ZONES OPTIONS
+.TP
+.BI \-limit " n"
+The most zones to print (default 100). Each 100 zones is one request, and
+standard error says when this limit, rather than the end of the list, is what
+stopped it.
+.TP
+.B \-json
+Print one JSON record per zone:
+.BR zone ,
+.BR first_seen ,
+.B last_seen
+and the
+.B source
+the name came from.
+.TP
+.BI \-zones\-file " file"
+Read the zones from a local file, in the format described under
+.BR "GENERATE OPTIONS" ,
+instead of asking the API. No request is made, and the dates are not known.
+.TP
+.B \-offline
+Forbid every network call. It needs
+.BR \-zones\-file ,
+since the lookup itself is a request.
+.SH QUIET
+Every command takes
+.BR \-q .
+Without it, a command writes one line of status to standard error:
+.PP
+.RS
+.EX
+# ActiveDNS (activedns.net): querying *.example.com ... done (37 records, 18 ms)
+.EE
+.RE
+.PP
+The name of the site appears when the work was a request to it, and
+.B "# ActiveDNS:"
+alone when it was not. The count is what was printed, the number of pages is
+given only when there was more than one, and the time is how long the command
+took. A command that fails closes the line with
+.B failed
+instead of a count, so the error that follows is not read as part of the
+answer.
+.PP
+.B \-q
+leaves out that line and everything else a command writes to standard error,
+including the summaries of
+.B markov\-train
+and
+.BR generate .
+It does not silence errors, and it changes nothing on standard output:
+the result is the same with or without it, which is why a pipe never needs
+.BR \-q .
+.B markov\-inspect
+writes its report to standard output and no status at all, so
+.B \-q
+is accepted there and has nothing to do.
+.SS Progress on a terminal
+When standard error is a terminal, the wait is shown on one line that is
+redrawn in place and erased when the work is over:
+.PP
+.RS
+.EX
+querying *.google.com  [████████░░░░] 61%  613/1000 records  7 pages  1.6 s
+⠹ the zones it delegates  2.1 s
+.EE
+.RE
+.PP
+There is a meter when the end is known, which is the records a query will
+print, the candidates up to
+.BR \-limit ,
+or the bytes of a wordlist, and a spinner when it is not. Nothing is drawn in
+the first 250 ms, so a command that finishes quickly draws nothing at all.
+.PP
+It is the same status, drawn differently: standard output never sees it, and
+the summary line that replaces it says the same thing. There is no live line
+under
+.BR \-q ,
+when standard error is a pipe or a file, or when
+.B TERM
+is unset or
+.BR dumb ;
+a logged or scripted run therefore gets the plain one-line summary and no
+escape sequences. When the records go to the same terminal, the line is erased
+before each record is written, so it stays the bottom line and the records are
+exactly what a pipe would get.
 .SH ENVIRONMENT
 .TP
 .B ACTIVEDNS_TOKEN
@@ -108,7 +564,8 @@ Success.
 .TP
 .B 1
 The search failed, for example a network error, a rate limit or a query the
-token may not make.
+token may not make; or a model could not be read, the input held nothing
+usable, or a resource limit stopped a generation run before the limit.
 .TP
 .B 2
 The command line is wrong.
@@ -142,6 +599,73 @@ Full records as JSON:
 .RS
 .EX
 activedns query \-json example.com
+.EE
+.RE
+.PP
+The zones a domain delegates, and then the names under one of them:
+.PP
+.RS
+.EX
+activedns zones gov.it
+activedns query \(aq*.agid.gov.it\(aq
+.EE
+.RE
+.PP
+Train a model from a wordlist and look at what it learned:
+.PP
+.RS
+.EX
+activedns markov\-train \-input words.txt \-output words.mc
+activedns markov\-inspect \-chain words.mc
+activedns markov\-inspect \-chain words.mc \-text ftp\-prod\-04
+.EE
+.RE
+.PP
+Train from a list of counted hostnames, so that the common names are
+generated first:
+.PP
+.RS
+.EX
+printf '148302 www\\n52140 mail\\n19840 api\\n' > counts.txt
+activedns markov\-train \-input counts.txt \-output counts.mc
+activedns markov\-inspect \-chain counts.mc | grep '^weight policy'
+.EE
+.RE
+.PP
+Candidates under a domain, piped to a resolver:
+.PP
+.RS
+.EX
+activedns generate \-chain words.mc \-zone example.com \-offline \e
+    \-limit 10000 | dnsx \-silent \-rl 100
+.EE
+.RE
+.PP
+Candidates under the domain and every zone it delegates, to a file:
+.PP
+.RS
+.EX
+activedns generate \-chain words.mc \-zone example.com \e
+    \-subzones \-limit 10000 \-output candidates.txt
+.EE
+.RE
+.PP
+The same from a local list of zones, with no request at all:
+.PP
+.RS
+.EX
+activedns zones \-zones\-file zones.txt \-offline example.com
+activedns generate \-chain words.mc \-zone example.com \e
+    \-subzones \-zones\-file zones.txt \-offline \e
+    \-limit 10000 \-output candidates.txt
+.EE
+.RE
+.PP
+Just the labels, with no domain suffix:
+.PP
+.RS
+.EX
+activedns generate \-chain words.mc \-words \-offline \-limit 1000
 .EE
 .RE
 .SH SEE ALSO

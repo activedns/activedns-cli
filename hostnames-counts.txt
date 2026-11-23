@@ -1,0 +1,272 @@
+# A synthetic weighted wordlist in the counted training format:
+#
+#	<count> <label>
+#
+# one DNS label per line, with the count of how often it was seen. A line
+# without a count weighs 1, and the two forms may be mixed.
+#
+# THE COUNTS HERE ARE INVENTED. They are shaped like the frequencies a real
+# survey of hostnames would produce — a few service names far ahead of a long
+# tail, numbered instances falling off quickly — so that the weighting can be
+# exercised and seen to work. They are not measurements, they are not
+# ActiveDNS data, and a model trained on this file tells you nothing about
+# what is actually deployed anywhere.
+#
+#	activedns markov-train -input hostnames-counts.txt -output hosts.mc
+#	activedns markov-inspect -chain hosts.mc
+#	activedns generate -chain hosts.mc -zone example.com -offline -limit 40
+
+# The head: a handful of names that dominate any hostname list.
+148302 www
+52140 mail
+38710 smtp
+31044 ftp
+28655 ns1
+27981 ns2
+24510 webmail
+19840 api
+17226 vpn
+15903 remote
+14077 portal
+12884 autodiscover
+
+# Mail and name service, which is where numbered instances are the norm.
+9840 mx
+8120 mx1
+7655 mx2
+4310 mx3
+2180 mx4
+8904 imap
+8450 pop
+7710 pop3
+6688 smtp1
+5140 smtp2
+2990 smtp3
+9330 ns
+6012 ns3
+3870 ns4
+1980 ns5
+940 ns6
+
+# Web and application tiers.
+11420 web
+9015 web1
+7740 web2
+5120 web3
+3410 web4
+2070 web5
+1180 web6
+8830 app
+6450 app1
+5210 app2
+3380 app3
+1940 app4
+7260 api1
+5880 api2
+3140 api3
+6940 cdn
+5410 static
+4980 assets
+4120 img
+3870 images
+3540 media
+3010 files
+2780 download
+2450 upload
+2190 cache
+1870 proxy
+1640 gateway
+1420 edge
+1180 lb
+980 lb1
+870 lb2
+
+# Environments, which is where the suffix patterns come from.
+10240 dev
+9870 test
+9120 staging
+8640 stage
+7980 prod
+7210 qa
+6540 uat
+5870 sandbox
+5210 demo
+4780 preprod
+4120 beta
+3650 alpha
+3180 canary
+2740 nightly
+
+# Names that combine a service and an environment: the combinations the model
+# is meant to learn to extend to pairs that are not in this file.
+6820 api-dev
+6410 api-test
+5980 api-prod
+5540 api-staging
+4870 www-dev
+4510 www-test
+4180 www-prod
+3840 web-dev
+3510 web-test
+3180 web-prod
+2870 app-dev
+2540 app-test
+2210 app-prod
+1980 db-dev
+1740 db-test
+1510 db-prod
+1280 vpn-prod
+1140 mail-prod
+980 ftp-prod
+870 cdn-prod
+
+# Numbered instances with widths that make numeric patterns worth having.
+4210 www01
+3880 www02
+3540 www03
+3210 www04
+2880 www05
+2540 www06
+2180 www07
+1870 www08
+1540 www09
+1210 www10
+980 www11
+740 www12
+3980 node01
+3650 node02
+3310 node03
+2980 node04
+2650 node05
+2310 node06
+1980 node07
+1650 node08
+3410 srv01
+3180 srv02
+2870 srv03
+2540 srv04
+2210 srv05
+1880 srv06
+2980 host001
+2740 host002
+2510 host003
+2280 host004
+2040 host005
+1810 host006
+1580 host007
+1340 host008
+
+# Infrastructure and management, the long tail.
+5410 db
+4880 db1
+4210 db2
+3540 db3
+4740 sql
+4310 mysql
+3980 postgres
+3650 redis
+3210 mongo
+2880 elastic
+2540 kafka
+2180 rabbitmq
+4980 git
+4540 gitlab
+4120 jenkins
+3780 ci
+3410 build
+3080 registry
+2740 docker
+2410 k8s
+2080 kubernetes
+5120 monitor
+4780 monitoring
+4410 grafana
+4080 prometheus
+3740 nagios
+3410 zabbix
+3080 metrics
+2740 logs
+2410 logging
+2080 syslog
+1740 kibana
+4640 backup
+4210 backups
+3880 archive
+3540 storage
+3210 nas
+2880 san
+4410 admin
+4080 manage
+3740 management
+3410 panel
+3080 cpanel
+2740 whm
+2410 plesk
+3980 intranet
+3650 extranet
+3310 internal
+2980 corp
+2650 office
+2310 hr
+1980 finance
+1650 crm
+1320 erp
+3540 shop
+3210 store
+2880 cart
+2540 checkout
+2210 payments
+1880 billing
+1540 invoice
+3080 support
+2740 help
+2410 helpdesk
+2080 ticket
+1740 tickets
+1410 status
+1080 uptime
+2980 blog
+2650 news
+2310 forum
+1980 wiki
+1650 docs
+1320 doc
+990 kb
+2540 auth
+2210 sso
+1880 login
+1540 id
+1210 idp
+980 oauth
+740 ldap
+510 radius
+2180 dns
+1870 dhcp
+1540 ntp
+1210 time
+980 mgmt
+740 ipmi
+510 idrac
+380 ilo
+1980 router
+1740 switch
+1510 firewall
+1280 fw
+1040 wifi
+870 wlan
+640 ap
+1540 test1
+1310 test2
+1080 test3
+870 dev1
+740 dev2
+610 dev3
+480 old
+370 new
+290 temp
+210 tmp
+170 legacy
+130 secure
+110 ssl
+90 secure-www
+70 secure-api

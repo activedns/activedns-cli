@@ -1,0 +1,27 @@
+# A small synthetic fixture for the offline tests, in the counted format:
+# a count, whitespace, and one DNS label. It is not ActiveDNS data, and the
+# counts are made up to be plausible, not measured.
+#
+# The same labels as words.txt, so a test can compare a weighted model with an
+# unweighted one trained on the same word set. www is two orders of magnitude
+# ahead of the rest, which is what the counted format is for.
+14830 www
+9014 mail
+4120 api
+3880 ftp
+2140 backup
+980 api-prod
+870 www-01
+640 ftp-prod
+610 mail1
+590 www-02
+540 web-prod-01
+480 mail2
+410 www-04
+360 api-test
+310 ftp-test
+270 web-prod-02
+180 backup-prod
+120 web-test-01
+90 backup-test
+40 web-test-02
